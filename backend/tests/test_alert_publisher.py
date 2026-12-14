@@ -34,10 +34,10 @@ def test_publish_alert_builds_alert_and_upserts():
         assert entity["probabilityScore"]["value"] == 82.5
         assert entity["refEntity"]["object"] == "urn:ngsi-ld:AgriParcel:abc"
         assert entity["category"]["value"] == "agronomic"
-        # observedAt es un temporal NGSI-LD: string ISO desnudo a nivel de entidad
-        # (Orion rechaza tanto el wrapper Property como el literal DateTime).
-        assert isinstance(entity["observedAt"], str)
-        assert entity["observedAt"].endswith("Z")
+        # SDM Alert issue time (PND-591); observedAt is a reserved NGSI-LD name.
+        assert "observedAt" not in entity
+        assert entity["dateIssued"]["value"]["@type"] == "DateTime"
+        assert entity["dateIssued"]["value"]["@value"].endswith("Z")
 
 
 def test_publish_alert_returns_false_when_not_upserted():

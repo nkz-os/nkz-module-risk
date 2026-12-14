@@ -68,3 +68,15 @@ def test_build_alert_entity_stores_no_empty_list():
     assert e["evaluationData"]["value"] == {
         "nights": [{"day": "2026-11-07"}], "factors": ["a"], "spell": {"start": "2026-11-07"}}
     assert data["announced"] == []  # input unchanged
+
+
+def test_build_alert_entity_issues_with_date_issued():
+    # PND-591: observedAt is a reserved NGSI-LD name; SDM Alert uses dateIssued.
+    e = build_alert_entity(
+        tenant_id="t1", entity_id="urn:ngsi-ld:AgriParcel:abc", entity_type="AgriParcel",
+        alert_type="frost", category=AlertCategory.WEATHER, severity=AlertSeverity.HIGH,
+        context_url="http://ctx")
+    assert "observedAt" not in e
+    issued = e["dateIssued"]
+    assert issued["type"] == "Property" and issued["value"]["@type"] == "DateTime"
+    assert issued["value"]["@value"].endswith("Z")

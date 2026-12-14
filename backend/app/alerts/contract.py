@@ -61,7 +61,8 @@ def build_alert_entity(*, tenant_id, entity_id, entity_type, alert_type,
         # The broker refuses an empty array anywhere in a value: absent = none.
         "evaluationData": {"type": "Property", "value": without_empty_lists(evaluation_data or {})},
         "status": {"type": "Property", "value": "active"},
-        "observedAt": _now(),
+        # SDM Alert issue time (observedAt is a reserved NGSI-LD name; PND-591).
+        "dateIssued": {"type": "Property", "value": {"@type": "DateTime", "@value": _now()}},
     }
     if probability_score is not None:
         e["probabilityScore"] = {"type": "Property", "value": probability_score}

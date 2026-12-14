@@ -911,7 +911,6 @@ class _NormalizedOrion:
         for raw in ents:
             e = dict(raw)
             e.pop("@context", None)
-            e["observedAt"] = {"type": "Property", "value": raw["observedAt"]}
             self.entities[e["id"]] = json.loads(json.dumps(e))
         return {"upserted": len(ents), "errors": []}
 
@@ -941,7 +940,7 @@ def test_round_trip_two_runs_no_second_publish_keeps_spell():
     assert out == "published"
     aid = dated(date(2026, 11, 8))
     written = broker.entities[aid]
-    assert written["observedAt"]["type"] == "Property"
+    assert written["dateIssued"]["value"]["@type"] == "DateTime"
     assert written["evaluationData"]["value"]["spell"] == {
         "start": "2026-11-08", "last_night": "2026-11-08", "stage": "near"}
 
@@ -1010,7 +1009,7 @@ def test_round_trip_failed_old_resolve_is_retried_next_run():
 
     out, _, _ = _roundtrip_run(broker, fetched({3: 1.0}), NOW + timedelta(hours=1))
     assert out == "unchanged"
-    assert broker.entities[new_id]["observedAt"]["value"].startswith("2026-11-05T12:00")
+    assert broker.entities[new_id]["dateIssued"]["value"]["@value"].startswith("2026-11-05T12:00")
     assert broker.entities[old_id]["status"]["value"] == "resolved"
 
 
