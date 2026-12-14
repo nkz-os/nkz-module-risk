@@ -71,6 +71,21 @@ def _value(attr: Any) -> Any:
     return attr.get("value") if isinstance(attr, dict) else attr
 
 
+# When the Alert was issued: SDM `dateIssued` (any form the broker returns), else the
+# earlier top-level `observedAt` (a reserved NGSI-LD name; PND-591).
+_ISSUED_NAMES = ("dateIssued", "https://smartdatamodels.org/dataModel.Alert/dateIssued")
+
+
+def _issued_at(entity: Dict[str, Any]) -> Optional[str]:
+    for name in _ISSUED_NAMES:
+        value = _value(entity.get(name))
+        if isinstance(value, dict):
+            value = value.get("@value")
+        if value:
+            return value
+    return _value(entity.get("observedAt"))
+
+
 def _ref_object(attr: Any) -> Optional[str]:
     if isinstance(attr, dict):
         return attr.get("object")
@@ -90,7 +105,7 @@ def load_existing(orion) -> Dict[str, Dict[str, Any]]:
                 "alert_type": _value(e.get("alertType")),
                 "ref_entity": _ref_object(e.get("refEntity")),
                 "evaluation_data": _value(e.get("evaluationData")),
-                "observed_at": _value(e.get("observedAt")),
+                "observed_at": _issued_at(e),
                 "state_at": next(
                     (_value(e.get(k)) for k in ("resolvedAt", "expiredAt", "dismissedAt") if e.get(k)),
                     None,

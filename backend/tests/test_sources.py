@@ -154,3 +154,12 @@ def test_fetch_leaf_wetness_scales_by_interval(monkeypatch):
     monkeypatch.setattr(sources, "fetch_weather_series", lambda *a, **k: series)
     r = sources.fetch_leaf_wetness(None, "t", "p", window_hours=24)
     assert r["hours"] == 4.0  # 2 muestras >= 90% * intervalo 2h
+
+
+def test_fetch_parcel_soil_reads_a_single_horizon():
+    # The context broker answers a one-element array as the bare element.
+    r = sources.fetch_parcel_soil(_orion([{
+        "id": "urn:x", "type": "AgriSoilExtended",
+        "horizons": {"value": {"availableWaterCapacity": 88.0, "usdaTextureClass": "sandy_loam"}},
+    }]), "urn:ngsi-ld:AgriParcel:abc")
+    assert r["awc"] == 88.0 and r["texture"] == "sandy_loam"

@@ -46,3 +46,37 @@ def test_build_alert_entity_explicit_id():
         context_url="http://ctx", alert_id="urn:ngsi-ld:Alert:t1:frost:abc:20261106",
     )
     assert e["id"].endswith(":20261106")
+
+
+def _has_empty_list(value) -> bool:
+    if isinstance(value, list):
+        return not value or any(_has_empty_list(v) for v in value)
+    if isinstance(value, dict):
+        return any(_has_empty_list(v) for v in value.values())
+    return False
+
+
+def test_build_alert_entity_stores_no_empty_list():
+    # The context broker refuses an empty array anywhere in an attribute value.
+    data = {"announced": [], "nights": [{"day": "2026-11-07", "flags": []}], "factors": ["a"],
+            "spell": {"start": "2026-11-07"}}
+    e = build_alert_entity(
+        tenant_id="t1", entity_id="urn:ngsi-ld:AgriParcel:abc", entity_type="AgriParcel",
+        alert_type="frost", category=AlertCategory.WEATHER, severity=AlertSeverity.HIGH,
+        evaluation_data=data, context_url="http://ctx")
+    assert not _has_empty_list(e)
+    assert e["evaluationData"]["value"] == {
+        "nights": [{"day": "2026-11-07"}], "factors": ["a"], "spell": {"start": "2026-11-07"}}
+    assert data["announced"] == []  # input unchanged
+
+
+def test_build_alert_entity_issues_with_date_issued():
+    # PND-591: observedAt is a reserved NGSI-LD name; SDM Alert uses dateIssued.
+    e = build_alert_entity(
+        tenant_id="t1", entity_id="urn:ngsi-ld:AgriParcel:abc", entity_type="AgriParcel",
+        alert_type="frost", category=AlertCategory.WEATHER, severity=AlertSeverity.HIGH,
+        context_url="http://ctx")
+    assert "observedAt" not in e
+    issued = e["dateIssued"]
+    assert issued["type"] == "Property" and issued["value"]["@type"] == "DateTime"
+    assert issued["value"]["@value"].endswith("Z")

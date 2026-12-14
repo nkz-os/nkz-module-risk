@@ -180,8 +180,6 @@ class FakeBroker:
         for raw in entities:
             ent = dict(raw)
             ent.pop("@context", None)
-            # Orion devuelve observedAt como Property con cadena.
-            ent["observedAt"] = {"type": "Property", "value": raw["observedAt"]}
             cur = self.e.setdefault(ent["id"], {"id": ent["id"], "type": "Alert"})
             cur.update(json.loads(json.dumps(ent)))
             self.upserts += 1

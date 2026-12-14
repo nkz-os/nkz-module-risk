@@ -911,7 +911,6 @@ class _NormalizedOrion:
         for raw in ents:
             e = dict(raw)
             e.pop("@context", None)
-            e["observedAt"] = {"type": "Property", "value": raw["observedAt"]}
             self.entities[e["id"]] = json.loads(json.dumps(e))
         return {"upserted": len(ents), "errors": []}
 
@@ -941,7 +940,7 @@ def test_round_trip_two_runs_no_second_publish_keeps_spell():
     assert out == "published"
     aid = dated(date(2026, 11, 8))
     written = broker.entities[aid]
-    assert written["observedAt"]["type"] == "Property"
+    assert written["dateIssued"]["value"]["@type"] == "DateTime"
     assert written["evaluationData"]["value"]["spell"] == {
         "start": "2026-11-08", "last_night": "2026-11-08", "stage": "near"}
 
@@ -1010,7 +1009,7 @@ def test_round_trip_failed_old_resolve_is_retried_next_run():
 
     out, _, _ = _roundtrip_run(broker, fetched({3: 1.0}), NOW + timedelta(hours=1))
     assert out == "unchanged"
-    assert broker.entities[new_id]["observedAt"]["value"].startswith("2026-11-05T12:00")
+    assert broker.entities[new_id]["dateIssued"]["value"]["@value"].startswith("2026-11-05T12:00")
     assert broker.entities[old_id]["status"]["value"] == "resolved"
 
 
@@ -1024,3 +1023,17 @@ def test_round_trip_resolved_alert_keeps_state_for_the_next_spell():
     out, _, _ = _roundtrip_run(broker, fetched({3: 1.0}), NOW + timedelta(hours=2))
     assert out == "published" and broker.entities[aid]["status"]["value"] == "active"
     assert broker.entities[aid]["urgency"]["value"] == "vibrate"
+
+
+# The context broker answers a one-element array as the bare element, and an
+# empty one is not stored (absent).
+def test_one_announced_night_reads_as_the_broker_returns_it():
+    aid, info = _published_state(fetched({2: 1.0}), observed="2026-11-05T09:00:00Z")
+    info["evaluation_data"]["announced"] = "2026-11-07"
+    assert fa._spells_of({aid: info})[0].announced == (date(2026, 11, 7),)
+
+
+def test_absent_announced_reads_as_never_announced():
+    aid, info = _published_state(fetched({2: 1.0}), observed="2026-11-05T09:00:00Z")
+    info["evaluation_data"].pop("announced", None)
+    assert fa._spells_of({aid: info})[0].announced == ()
