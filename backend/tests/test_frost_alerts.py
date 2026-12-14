@@ -1024,3 +1024,17 @@ def test_round_trip_resolved_alert_keeps_state_for_the_next_spell():
     out, _, _ = _roundtrip_run(broker, fetched({3: 1.0}), NOW + timedelta(hours=2))
     assert out == "published" and broker.entities[aid]["status"]["value"] == "active"
     assert broker.entities[aid]["urgency"]["value"] == "vibrate"
+
+
+# The context broker answers a one-element array as the bare element, and an
+# empty one is not stored (absent).
+def test_one_announced_night_reads_as_the_broker_returns_it():
+    aid, info = _published_state(fetched({2: 1.0}), observed="2026-11-05T09:00:00Z")
+    info["evaluation_data"]["announced"] = "2026-11-07"
+    assert fa._spells_of({aid: info})[0].announced == (date(2026, 11, 7),)
+
+
+def test_absent_announced_reads_as_never_announced():
+    aid, info = _published_state(fetched({2: 1.0}), observed="2026-11-05T09:00:00Z")
+    info["evaluation_data"].pop("announced", None)
+    assert fa._spells_of({aid: info})[0].announced == ()

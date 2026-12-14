@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Optional, Set
 
 from app.alerts.contract import frost_alert_id
 from app.alerts.plain import frost_body_key, round_tmin
+from app.ngsi_shapes import as_list
 from app.worker import alert_lifecycle as lifecycle
 from app.worker import sources, weather_source
 from app.worker.alert_publisher import publish_alert
@@ -106,8 +107,11 @@ def _read_dismissed_range(data: Dict[str, Any], alert_id: str) -> Optional[tuple
 
 
 def _read_announced(data: Dict[str, Any], alert_id: str) -> tuple:
-    """Noches anunciadas guardadas; ausentes o ilegibles = nunca anunciada (WARNING)."""
-    raw = data.get("announced", [])
+    """Noches anunciadas guardadas; ausentes o ilegibles = nunca anunciada (WARNING).
+
+    El broker devuelve una lista de un elemento como el elemento suelto.
+    """
+    raw = as_list(data.get("announced"))
     try:
         return tuple(sorted({date.fromisoformat(d) for d in raw}))
     except (TypeError, ValueError) as e:

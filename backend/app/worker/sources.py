@@ -12,6 +12,7 @@ from typing import Any, Dict, List, NamedTuple, Optional
 import requests
 from nkz_platform_sdk.crypto import generate_hmac_signature
 
+from app.ngsi_shapes import as_list
 from app.worker import weather_source
 from app.worker.crop_cycles import accumulation_start
 from app.worker.frost_spell import Night
@@ -57,8 +58,9 @@ def fetch_season_gdd(conn, tenant_id: str, parcel_id: str, season_start_doy: int
 def _top_horizon(entity: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """Horizonte superior (0-X cm) del AgriSoilExtended, que es donde viven
     textura/awc/fieldCapacity/wiltingPoint/ec (no a nivel de entidad)."""
-    horizons = _value(entity, "horizons")
-    if isinstance(horizons, list) and horizons and isinstance(horizons[0], dict):
+    # The broker answers a one-element array as the bare element.
+    horizons = as_list(_value(entity, "horizons"))
+    if horizons and isinstance(horizons[0], dict):
         return horizons[0]
     return None
 

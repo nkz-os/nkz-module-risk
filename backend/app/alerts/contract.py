@@ -2,6 +2,8 @@
 from datetime import date, datetime, timezone
 from enum import Enum
 
+from app.ngsi_shapes import without_empty_lists
+
 ALERT_TYPE = "Alert"
 
 class AlertCategory(str, Enum):
@@ -56,7 +58,8 @@ def build_alert_entity(*, tenant_id, entity_id, entity_type, alert_type,
         "refEntity": {"type": "Relationship", "object": entity_id},
         "refEntityType": {"type": "Property", "value": entity_type},
         "confidence": {"type": "Property", "value": confidence},
-        "evaluationData": {"type": "Property", "value": evaluation_data or {}},
+        # The broker refuses an empty array anywhere in a value: absent = none.
+        "evaluationData": {"type": "Property", "value": without_empty_lists(evaluation_data or {})},
         "status": {"type": "Property", "value": "active"},
         "observedAt": _now(),
     }

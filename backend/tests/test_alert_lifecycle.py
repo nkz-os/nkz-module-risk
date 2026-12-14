@@ -1,4 +1,5 @@
 """Ciclo de vida de las Alert: resolución automática, caducidad y respeto al descarte."""
+import pytest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
 
@@ -157,3 +158,28 @@ def test_sweep_and_purge_leave_foreign_work_alerts_alone():
     assert orion.append_entity_attrs.call_args[0][0] == "mine"
     assert lc.purge_closed(orion, existing, touched=set(), now=NOW) == 0
     orion.delete_entity.assert_not_called()
+
+
+# PND-591: Alert issue time moves from the reserved name observedAt to SDM dateIssued.
+@pytest.mark.parametrize("attr", [
+    {"dateIssued": {"type": "Property", "value": {"@type": "DateTime", "@value": "2026-10-08T09:00:00Z"}}},
+    {"dateIssued": {"type": "Property", "value": "2026-10-08T09:00:00Z"}},
+    {"https://smartdatamodels.org/dataModel.Alert/dateIssued": {
+        "type": "Property", "value": {"@type": "DateTime", "@value": "2026-10-08T09:00:00Z"}}},
+    {"observedAt": "2026-10-08T09:00:00Z"},
+], ids=["date-time", "string", "full-iri", "legacy-observedAt"])
+def test_load_existing_reads_the_issue_time_in_every_form(attr):
+    orion = MagicMock()
+    e = _alert("a1", "active")
+    del e["observedAt"]
+    e.update(attr)
+    orion.query_entities.side_effect = [[e], []]
+    assert lc.load_existing(orion)["a1"]["observed_at"] == "2026-10-08T09:00:00Z"
+
+
+def test_load_existing_prefers_date_issued_over_observed_at():
+    orion = MagicMock()
+    e = _alert("a1", "active", observed_at="2026-10-01T00:00:00Z")
+    e["dateIssued"] = {"type": "Property", "value": "2026-10-08T09:00:00Z"}
+    orion.query_entities.side_effect = [[e], []]
+    assert lc.load_existing(orion)["a1"]["observed_at"] == "2026-10-08T09:00:00Z"
