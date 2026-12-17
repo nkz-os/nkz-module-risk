@@ -74,6 +74,13 @@ def _parcel_crop_group(orion: SyncOrionClient, entity: Dict[str, Any]) -> str | 
     return category or None
 
 
+def _has_data(risk: Dict[str, Any], data_sources: Dict[str, Any]) -> bool:
+    """Si alguna fuente declarada por el riesgo trae dato. Una lista vacía (p. ej. ningún
+    aviso meteorológico) es una respuesta, no una ausencia."""
+    required = risk.get("data_sources") or []
+    return not required or any(data_sources.get(src) not in (None, {}) for src in required)
+
+
 def _prepare_data_sources(tenant_id, risk, entity, orion, conn, settings) -> Dict[str, Any]:
     """Monta el dict de fuentes que el modelo consume, según risk.data_sources."""
     parcel_id = weather_source.resolve_parcel_id(entity)
@@ -95,14 +102,18 @@ def _prepare_data_sources(tenant_id, risk, entity, orion, conn, settings) -> Dic
             continue
         fetcher = sources.SOURCE_FETCHERS.get(src)
         if fetcher and parcel_id:
-            data[src] = fetcher(ctx, parcel_id, risk)
+            fetched = fetcher(ctx, parcel_id, risk)
+            # Una fuente sin dato no entra en el dict: las series de abajo se añaden a él.
+            if fetched is not None:
+                data[src] = fetched
 
     # Series temporales para condiciones sostenidas (duration_minutes > 0).
     for (src, attr), minutes in series_requests(risk.get("model_config")).items():
         if src == "telemetry" or not parcel_id:
             continue
         series = sources.fetch_series(conn, tenant_id, parcel_id, src, attr, minutes)
-        if series is not None:
+        # Una serie vacía no convierte en «con dato» una fuente que no lo tiene.
+        if series or (series is not None and src in data):
             data.setdefault(src, {})[f"__series__{attr}"] = series
         else:
             logger.debug("no series for %s.%s (duration_minutes unsupported)", src, attr)
@@ -284,6 +295,10 @@ def _evaluate_risks(
 
                 try:
                     data_sources = _prepare_data_sources(tenant_id, risk, entity, orion, conn, settings)
+                    if not _has_data(risk, data_sources):
+                        # Sin dato no se publica ni se resuelve: la Alert activa caduca por su TTL.
+                        logger.info("no data for %s/%s: not evaluated", risk["alert_type"], entity_id)
+                        continue
                     result = model.evaluate(
                         entity_id=entity_id,
                         entity_type=risk["target_sdm_type"],
