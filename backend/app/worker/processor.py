@@ -74,6 +74,11 @@ def _parcel_crop_group(orion: SyncOrionClient, entity: Dict[str, Any]) -> str | 
     return category or None
 
 
+def _undecided(score: float, result: Dict[str, Any]) -> bool:
+    """Confianza 0 bajo el umbral: al modelo le falta dato, no ha visto que la condición termine."""
+    return score < PUBLISH_THRESHOLD and float(result.get("confidence", 1.0)) == 0.0
+
+
 def _prepare_data_sources(tenant_id, risk, entity, orion, conn, settings) -> Dict[str, Any]:
     """Monta el dict de fuentes que el modelo consume, según risk.data_sources."""
     parcel_id = weather_source.resolve_parcel_id(entity)
@@ -95,7 +100,10 @@ def _prepare_data_sources(tenant_id, risk, entity, orion, conn, settings) -> Dic
             continue
         fetcher = sources.SOURCE_FETCHERS.get(src)
         if fetcher and parcel_id:
-            data[src] = fetcher(ctx, parcel_id, risk)
+            fetched = fetcher(ctx, parcel_id, risk)
+            # Una fuente sin dato no entra en el dict: las series de abajo se añaden a él.
+            if fetched is not None:
+                data[src] = fetched
 
     # Series temporales para condiciones sostenidas (duration_minutes > 0).
     for (src, attr), minutes in series_requests(risk.get("model_config")).items():
@@ -162,6 +170,8 @@ def _evaluate_crop_stress(
         if not ch:
             continue
         sev = str(ch.get("overall_severity") or "").upper()
+        if not sev:
+            continue  # sin severidad no se sabe si el estrés ha terminado
         alert_sev = "critical" if sev == "CRITICAL" else "high"
         score = {"CRITICAL": 90.0, "HIGH": 75.0}.get(sev, 0.0)
         if not _apply_lifecycle(orion, tenant_id, "crop_stress", parcel_id, score,
@@ -291,6 +301,10 @@ def _evaluate_risks(
                         data_sources=data_sources,
                     )
                     score = float(result.get("probability_score", 0.0))
+                    if _undecided(score, result):
+                        # Ni se publica ni se resuelve: la Alert activa caduca por su TTL.
+                        logger.info("no data for %s/%s: left as it is", risk["alert_type"], entity_id)
+                        continue
                     if not _apply_lifecycle(orion, tenant_id, risk["alert_type"], entity_id,
                                             score, existing, touched, now):
                         continue

@@ -147,7 +147,8 @@ def _weather_api_headers(tenant_id: str) -> Dict[str, str]:
     return headers
 
 
-def fetch_weather_alerts(weather_api_url: str, tenant_id: str, parcel_id: str) -> List[dict]:
+def fetch_weather_alerts(weather_api_url: str, tenant_id: str, parcel_id: str) -> Optional[List[dict]]:
+    """Avisos vigentes de la parcela: [] = no hay ninguno; None = no se ha podido saber."""
     try:
         resp = requests.get(
             f"{weather_api_url}/api/weather/parcel/{parcel_id}/alerts",
@@ -155,14 +156,14 @@ def fetch_weather_alerts(weather_api_url: str, tenant_id: str, parcel_id: str) -
             timeout=10,
         )
         if resp.status_code == 200:
-            return resp.json().get("alerts", []) or []
+            return resp.json()["alerts"]
         logger.warning(
             "weather-alerts fetch %s for %s: %s",
             resp.status_code, parcel_id, resp.text[:200],
         )
     except Exception as e:
-        logger.debug("weather-alerts fetch failed for %s: %s", parcel_id, e)
-    return []
+        logger.warning("weather-alerts fetch failed for %s: %s", parcel_id, e)
+    return None
 
 
 # ── Noches de helada (weather-api /daily) ──────────────────────────────

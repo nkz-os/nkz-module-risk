@@ -173,15 +173,20 @@ class ThresholdRiskModel(BaseRiskModel):
             return 0.0, 1.0, "low", factors
 
         max_sev = max(sevs, key=lambda s: _SEV_ORDER.get(s, 0))
+        # Confianza 0 = condición sin dato. El grupo solo se da por no cumplido (confianza > 0)
+        # si ningún valor de lo que falta podría cumplirlo.
+        unknown = sum(1 for c in confs if c == 0.0)
 
         if op == "OR":
+            if unknown and max(scores) == 0:
+                return 0.0, 0.0, "low", factors
             return max(scores), max(confs), max_sev, factors
 
         if op.startswith("COUNT"):
             n = _count_threshold(group, op)
             matched = [(s, c) for s, c in zip(scores, confs) if s > 0]
             if len(matched) < n:
-                return 0.0, 1.0, "low", factors
+                return 0.0, 0.0 if len(matched) + unknown >= n else 1.0, "low", factors
             return (
                 min(s for s, _ in matched),
                 min(c for _, c in matched),
@@ -189,7 +194,10 @@ class ThresholdRiskModel(BaseRiskModel):
                 factors,
             )
 
-        # AND
+        # AND: basta una condición no cumplida, aunque falte el dato de otra.
+        failed = [c for s, c in zip(scores, confs) if s == 0 and c > 0]
+        if unknown and failed:
+            return 0.0, min(failed), "low", factors
         return min(scores), min(confs), max_sev, factors
 
     def _eval_condition(self, cond: Dict[str, Any], data_sources: Dict[str, Any]):
@@ -248,7 +256,7 @@ class ThresholdRiskModel(BaseRiskModel):
         operator = cond.get("operator")
         target = cond.get("value")
         if len(series) < MIN_SUSTAINED_SAMPLES:
-            return 0.0, 0.5, "low", [
+            return 0.0, 0.0, "low", [
                 f"{source}.{attribute}: {len(series)} sample(s) over {duration}m — "
                 "insufficient for sustained"
             ]
