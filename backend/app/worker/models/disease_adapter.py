@@ -63,6 +63,21 @@ class DiseaseModelAdapter:
         lwd_hours = weather.get("lwd_hours", _lwd_from_humidity(humidity))
         precip_48h = weather.get("precip_48h", float(precip) if precip else 0.0)
 
+        # Sin las entradas del modelo, sus valores por defecto parecerían «riesgo bajo».
+        if self.risk_code == "powdery_mildew":
+            known = bool(daily_means)
+        else:
+            known = temp is not None and ("lwd_hours" in weather or humidity is not None)
+        if self.risk_code == "downy_mildew":
+            known = known and ("precip_48h" in weather or weather.get("precip_mm") is not None)
+        if not known:
+            return {
+                "probability_score": 0.0,
+                "severity": "low",
+                "confidence": 0.0,
+                "evaluation_data": {"condition": "no_data"},
+            }
+
         if self.risk_code == "powdery_mildew":
             result = gubler_pm.evaluate_gubler_pm(daily_means=daily_means, fidelity=fidelity)
         elif self.risk_code == "downy_mildew":

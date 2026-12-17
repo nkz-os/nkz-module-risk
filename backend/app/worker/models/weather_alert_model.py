@@ -9,7 +9,7 @@
 # threshold). The covering-alert trace lives in evaluation_data (NOT a
 # ref<Type> relationship — deprecated for new attributes).
 
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from .base_model import BaseRiskModel
 
@@ -35,7 +35,13 @@ class WeatherAlertRiskModel(BaseRiskModel):
         tenant_id: str,
         data_sources: Dict[str, Any],
     ) -> Dict[str, Any]:
-        alerts: List[Dict[str, Any]] = data_sources.get("weather_alerts") or []
+        alerts: Optional[List[Dict[str, Any]]] = data_sources.get("weather_alerts")
+        if alerts is None:
+            return {
+                "probability_score": 0.0,
+                "evaluation_data": {"condition": "no_data"},
+                "confidence": 0.0,
+            }
         scores = {
             **_DEFAULT_SEVERITY_SCORES,
             **(self._get_config_value("severity_scores", {}) or {}),

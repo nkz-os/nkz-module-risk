@@ -74,11 +74,9 @@ def _parcel_crop_group(orion: SyncOrionClient, entity: Dict[str, Any]) -> str | 
     return category or None
 
 
-def _has_data(risk: Dict[str, Any], data_sources: Dict[str, Any]) -> bool:
-    """Si alguna fuente declarada por el riesgo trae dato. Una lista vacía (p. ej. ningún
-    aviso meteorológico) es una respuesta, no una ausencia."""
-    required = risk.get("data_sources") or []
-    return not required or any(data_sources.get(src) not in (None, {}) for src in required)
+def _undecided(score: float, result: Dict[str, Any]) -> bool:
+    """Confianza 0 bajo el umbral: al modelo le falta dato, no ha visto que la condición termine."""
+    return score < PUBLISH_THRESHOLD and float(result.get("confidence", 1.0)) == 0.0
 
 
 def _prepare_data_sources(tenant_id, risk, entity, orion, conn, settings) -> Dict[str, Any]:
@@ -112,8 +110,7 @@ def _prepare_data_sources(tenant_id, risk, entity, orion, conn, settings) -> Dic
         if src == "telemetry" or not parcel_id:
             continue
         series = sources.fetch_series(conn, tenant_id, parcel_id, src, attr, minutes)
-        # Una serie vacía no convierte en «con dato» una fuente que no lo tiene.
-        if series or (series is not None and src in data):
+        if series is not None:
             data.setdefault(src, {})[f"__series__{attr}"] = series
         else:
             logger.debug("no series for %s.%s (duration_minutes unsupported)", src, attr)
@@ -173,6 +170,8 @@ def _evaluate_crop_stress(
         if not ch:
             continue
         sev = str(ch.get("overall_severity") or "").upper()
+        if not sev:
+            continue  # sin severidad no se sabe si el estrés ha terminado
         alert_sev = "critical" if sev == "CRITICAL" else "high"
         score = {"CRITICAL": 90.0, "HIGH": 75.0}.get(sev, 0.0)
         if not _apply_lifecycle(orion, tenant_id, "crop_stress", parcel_id, score,
@@ -295,10 +294,6 @@ def _evaluate_risks(
 
                 try:
                     data_sources = _prepare_data_sources(tenant_id, risk, entity, orion, conn, settings)
-                    if not _has_data(risk, data_sources):
-                        # Sin dato no se publica ni se resuelve: la Alert activa caduca por su TTL.
-                        logger.info("no data for %s/%s: not evaluated", risk["alert_type"], entity_id)
-                        continue
                     result = model.evaluate(
                         entity_id=entity_id,
                         entity_type=risk["target_sdm_type"],
@@ -306,6 +301,10 @@ def _evaluate_risks(
                         data_sources=data_sources,
                     )
                     score = float(result.get("probability_score", 0.0))
+                    if _undecided(score, result):
+                        # Ni se publica ni se resuelve: la Alert activa caduca por su TTL.
+                        logger.info("no data for %s/%s: left as it is", risk["alert_type"], entity_id)
+                        continue
                     if not _apply_lifecycle(orion, tenant_id, risk["alert_type"], entity_id,
                                             score, existing, touched, now):
                         continue
