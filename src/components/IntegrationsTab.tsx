@@ -97,7 +97,7 @@ const App: React.FC = () => {
         <button
           type="submit"
           disabled={saving}
-          className="px-4 py-2 rounded-lg bg-nkz-accent-base text-white text-sm font-medium disabled:opacity-50"
+          className="px-4 py-2 rounded-lg bg-nkz-accent-base text-nkz-text-on-accent text-sm font-medium disabled:opacity-50"
         >
           {t('integrations.add')}
         </button>
