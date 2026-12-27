@@ -306,7 +306,7 @@ const App: React.FC = () => {
       <button
         onClick={submit}
         disabled={saving || !name.trim()}
-        className="px-4 py-1.5 rounded-lg bg-nkz-accent-base text-white text-sm font-medium disabled:opacity-50"
+        className="px-4 py-1.5 rounded-lg bg-nkz-accent-base text-nkz-text-on-accent text-sm font-medium disabled:opacity-50"
       >
         {saving ? t('config.saving') : t('custom.create')}
       </button>
