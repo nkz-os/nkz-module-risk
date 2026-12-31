@@ -18,10 +18,7 @@
     "dismissHint": "Close this alert. It will not come back while the condition persists.",
     "dismissError": "Could not dismiss the alert."
   },
-  "title": {
-    "es": "Avisos de Riesgo",
-    "en": "Risk Alerts"
-  },
+  "title": "Risk Alerts",
   "config": {
     "tab": "Configuration",
     "loading": "Loading…",

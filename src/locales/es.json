@@ -18,10 +18,7 @@
     "dismissHint": "Cerrar este aviso. No volverá mientras la condición siga activa.",
     "dismissError": "No se pudo descartar el aviso."
   },
-  "title": {
-    "es": "Avisos de Riesgo",
-    "en": "Risk Alerts"
-  },
+  "title": "Avisos de Riesgo",
   "config": {
     "tab": "Configuración",
     "loading": "Cargando…",
