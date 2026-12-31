@@ -9,10 +9,7 @@
     "dismissHint": "Fermer cette alerte. Elle ne reviendra pas tant que la condition persiste.",
     "dismissError": "Impossible d'ignorer l'alerte."
   },
-  "title": {
-    "es": "Avisos de Riesgo",
-    "en": "Risk Alerts"
-  },
+  "title": "Risk Alerts",
   "config": {
     "tab": "Configuration",
     "loading": "Loading…",
