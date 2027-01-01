@@ -142,11 +142,6 @@ def flatten_weather_observed(entity: Dict[str, Any]) -> Dict[str, Any]:
     if observed_at:
         flat["observed_at"] = observed_at
 
-    precip = flat.get("precip_mm")
-    eto = flat.get("eto_mm")
-    if precip is not None and eto is not None:
-        flat["water_balance"] = precip - eto
-
     return flat
 
 
@@ -195,13 +190,32 @@ def _get_entity(
     return None
 
 
+# The feed writes every 2 h. A last value older than this says nothing about now, and would
+# renew an alert every hour for as long as the feed is down.
+READING_MAX_AGE = timedelta(hours=6)
+# Clock difference between the writer and this process.
+READING_MAX_AHEAD = timedelta(minutes=10)
+
+
+def is_recent(observed_at: Any, now: datetime) -> bool:
+    """Whether a reading is from the last hours. Without a readable date, or from the future, it is not."""
+    try:
+        at = datetime.fromisoformat(str(observed_at).replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=timezone.utc)
+    return -READING_MAX_AHEAD <= now - at <= READING_MAX_AGE
+
+
 def fetch_parcel_weather(
     orion_url: str,
     tenant_id: str,
     parcel_id: str,
     timeout: int = DEFAULT_TIMEOUT,
+    now: Optional[datetime] = None,
 ) -> Optional[Dict[str, Any]]:
-    """Latest downscaled weather for one parcel, or None if the broker has none."""
+    """Latest downscaled weather for one parcel, or None if the broker has no recent one."""
     headers = _headers(tenant_id)
     observed = _get_entity(
         orion_url, headers, weather_observed_id(tenant_id, parcel_id), timeout
@@ -216,6 +230,12 @@ def fetch_parcel_weather(
         return None
 
     flat = flatten_weather_observed(observed)
+    if not is_recent(flat.get("observed_at"), now or datetime.now(timezone.utc)):
+        logger.warning(
+            "WeatherObserved of parcel %s (tenant %s) is not recent (dateObserved %s): not used.",
+            parcel_id, tenant_id, flat.get("observed_at"),
+        )
+        return None
     flat["data_fidelity"] = "parcel_weather"
     flat["parcel_id"] = parcel_id
 
@@ -232,6 +252,42 @@ def fetch_parcel_weather(
         )
 
     return flat
+
+
+# The closed day of yesterday arrives some hours into today; older than the day before it is stale.
+CLOSED_DAY_MAX_AGE_DAYS = 2
+
+
+def fetch_closed_day(
+    orion_url: str, tenant_id: str, parcel_id: str,
+    timeout: int = DEFAULT_TIMEOUT, today: Optional[date] = None,
+) -> Dict[str, Any]:
+    """Rain and ET0 of the last finished day of a parcel; {} when there is no recent one.
+
+    Both belong to the same whole day. The running WeatherObserved cannot give that: its
+    rain and its ET0 need not cover the same hours.
+    """
+    entity = _get_entity(
+        orion_url, _headers(tenant_id), f"{weather_observed_id(tenant_id, parcel_id)}-daily", timeout
+    )
+    if not entity:
+        return {}
+    observed = attribute_value(entity, "dateObserved")
+    if isinstance(observed, dict):
+        observed = observed.get("@value")
+    try:
+        day = date.fromisoformat(str(observed)[:10])
+    except ValueError:
+        logger.warning("closed day without a usable date for parcel %s", parcel_id)
+        return {}
+    age = ((today or datetime.now(timezone.utc).date()) - day).days
+    if not 0 <= age <= CLOSED_DAY_MAX_AGE_DAYS:
+        return {}
+    precip = _as_float(attribute_value(entity, "precipitation"))
+    eto = _as_float(attribute_value(entity, "et0"))
+    if precip is None or eto is None:
+        return {}
+    return {"date": day.isoformat(), "precip_mm": precip, "eto_mm": eto}
 
 
 # A season total is only meaningful if the series covers the season. The feed

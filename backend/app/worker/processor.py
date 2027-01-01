@@ -17,12 +17,13 @@ from app.config import get_settings
 from app.worker import alert_lifecycle as lifecycle
 from app.worker import frost_alerts, sources, weather_source
 from app.worker.alert_publisher import publish_alert
+from app.worker.models.base_model import ALERT_SCORE
 from app.worker.models.factory import RiskModelFactory
 from app.worker.models.threshold_model import series_requests
 
 logger = logging.getLogger(__name__)
 
-PUBLISH_THRESHOLD = 50.0
+PUBLISH_THRESHOLD = ALERT_SCORE
 
 # model_types de los modelos epidemiológicos del catálogo, que consumen series
 # temporales (temperatura diaria + LWD + lluvia 48h) en vez de valores puntuales.
@@ -114,6 +115,12 @@ def _prepare_data_sources(tenant_id, risk, entity, orion, conn, settings) -> Dic
             data.setdefault(src, {})[f"__series__{attr}"] = series
         else:
             logger.debug("no series for %s.%s (duration_minutes unsupported)", src, attr)
+
+    # El balance de agua compara la lluvia y la ET0 de un mismo día ya cerrado.
+    if risk.get("model_type") == "water_stress" and parcel_id:
+        closed = weather_source.fetch_closed_day(settings.orion_ld_url, tenant_id, parcel_id)
+        if closed:
+            data.setdefault("weather", {})["closed_day"] = closed
 
     # Series para modelos epidemiológicos (temperatura diaria + LWD + lluvia 48h).
     if risk.get("model_type") in DISEASE_MODEL_TYPES and parcel_id:
