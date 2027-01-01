@@ -24,6 +24,7 @@
     "loading": "Loading…",
     "notifications_moved": "Notification channel settings have moved to the Notifications module.",
     "go_to_notifications": "Go to Notifications",
+    "notifications_inactive": "To receive alerts, the Notifications module must be enabled for the organisation. Once enabled, alerts start arriving within the next hour.",
     "saving": "Saving…",
     "subscriptions": "Alert subscriptions",
     "empty": "No alert types",
