@@ -11,6 +11,10 @@ import logging
 logger = logging.getLogger(__name__)
 
 
+# Score from which an alert is published; below it, an open one is resolved.
+ALERT_SCORE = 50.0
+
+
 class BaseRiskModel(ABC):
     """Base class for risk evaluation models"""
     

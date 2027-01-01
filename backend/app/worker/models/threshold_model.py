@@ -20,7 +20,7 @@ from typing import Any, Dict, List
 
 import re
 
-from .base_model import BaseRiskModel
+from .base_model import ALERT_SCORE, BaseRiskModel
 
 _SEV_ORDER = {"low": 0, "medium": 1, "high": 2, "critical": 3}
 
@@ -112,7 +112,7 @@ def _aggregate(series: List[tuple], op: str) -> Any:
         if op == "max":
             return max(values)
         if op == "delta":
-            return max(values) - min(values)
+            return max(values) - min(values) if len(values) > 1 else None  # one sample is no change
     except (TypeError, ValueError):
         return None
     return None
@@ -178,7 +178,8 @@ class ThresholdRiskModel(BaseRiskModel):
         unknown = sum(1 for c in confs if c == 0.0)
 
         if op == "OR":
-            if unknown and max(scores) == 0:
+            # Below the alert limit, what is missing could still reach it.
+            if unknown and max(scores) < ALERT_SCORE:
                 return 0.0, 0.0, "low", factors
             return max(scores), max(confs), max_sev, factors
 

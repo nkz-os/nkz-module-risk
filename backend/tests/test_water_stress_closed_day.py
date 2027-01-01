@@ -58,6 +58,18 @@ def test_soil_alone_warns_but_does_not_end_a_stress(soil, score, decided):
     assert (r["probability_score"], r["confidence"] > 0) == (score, decided)
 
 
+@pytest.mark.parametrize("rain, et0, soil, score, decided", [
+    (3.0, 6.0, None, 35.0, False),  # a dry soil would make it a stress
+    (3.0, 6.0, 25.0, 26.0, True),
+    (3.0, 6.0, 5.0, 51.5, True),
+    (9.0, 6.0, None, 5.0, True),    # no soil could
+    (0.0, 8.0, None, 68.0, True),   # what is known warns
+])
+def test_the_balance_alone_does_not_end_what_a_dry_soil_would_keep(rain, et0, soil, score, decided):
+    r = _evaluate(closed_day={"precip_mm": rain, "eto_mm": et0}, **({} if soil is None else {"soil_moisture_0_10cm": soil}))
+    assert (r["probability_score"], r["confidence"] > 0) == (score, decided)
+
+
 def test_the_closed_day_is_read_only_for_this_model():
     closed = {"date": "2026-07-15", "precip_mm": 2.0, "eto_mm": 6.0}
     with patch.object(weather_source, "fetch_closed_day", return_value=closed) as fetch:

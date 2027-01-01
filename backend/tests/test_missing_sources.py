@@ -124,6 +124,21 @@ def test_a_group_is_decided_only_when_the_missing_value_cannot_change_it(op, wea
     assert (r["probability_score"], r["confidence"]) == (0.0, confidence)
 
 
+def test_a_weak_match_does_not_end_an_alert_while_another_value_is_missing():
+    """Just over its limit scores 4: the missing one could still reach the alert."""
+    config = {"logical_operator": "OR", "conditions": [_c("temp_avg", ">", 32), _c("ec", ">", 2.5, source="soil")]}
+    risk = _risk("custom", config=config, srcs=("weather", "soil"))
+    assert _run(risk, soil={"ec": 2.6})[2] == []
+    assert _run(risk, soil={"ec": 2.6}, weather={"temp_avg": 10.0})[2] == ["resolved"]
+    assert _run(risk, soil={"ec": 5.0})[1].called
+
+
+@pytest.mark.parametrize("series, states", [([(1010.0, NOW)], []), ([(1010.0, NOW), (1009.0, NOW)], ["resolved"])])
+def test_one_sample_is_not_a_change_of_zero(series, states):
+    risk = _risk("hail_proxy", config={"conditions": [_c("pressure_hpa", ">", 5, aggregate="delta", duration_minutes=360)]})
+    assert _run(risk, series=series)[2] == states
+
+
 @pytest.mark.parametrize("status,body,expected", [
     (200, {"alerts": []}, []), (200, {"error": "x"}, None), (503, {"alerts": []}, None),
 ])

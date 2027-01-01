@@ -17,12 +17,13 @@ from app.config import get_settings
 from app.worker import alert_lifecycle as lifecycle
 from app.worker import frost_alerts, sources, weather_source
 from app.worker.alert_publisher import publish_alert
+from app.worker.models.base_model import ALERT_SCORE
 from app.worker.models.factory import RiskModelFactory
 from app.worker.models.threshold_model import series_requests
 
 logger = logging.getLogger(__name__)
 
-PUBLISH_THRESHOLD = 50.0
+PUBLISH_THRESHOLD = ALERT_SCORE
 
 # model_types de los modelos epidemiológicos del catálogo, que consumen series
 # temporales (temperatura diaria + LWD + lluvia 48h) en vez de valores puntuales.

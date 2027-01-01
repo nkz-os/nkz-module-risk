@@ -39,7 +39,7 @@ import requests
 
 from common.ngsi_headers import inject_fiware_headers
 
-from .base_model import BaseRiskModel
+from .base_model import ALERT_SCORE, BaseRiskModel
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +52,10 @@ CONTEXT_URL = os.getenv(
 def _make_headers(tenant_id: str) -> dict:
     """Build Orion-LD headers with normalized tenant ID."""
     return inject_fiware_headers({}, tenant=tenant_id, has_context_in_body=False)
+
+
+# Score of the driest soil, the worst that an unknown soil moisture could be.
+DRIEST_SOIL_SCORE = 90.0
 
 
 class WaterStressRiskModel(BaseRiskModel):
@@ -231,7 +235,7 @@ class WaterStressRiskModel(BaseRiskModel):
                 soil_score = 65.0
                 factors.append(f"Humedad suelo {soil_moisture:.1f}%: inicio de estrés")
             else:
-                soil_score = 90.0
+                soil_score = DRIEST_SOIL_SCORE
                 factors.append(f"Humedad suelo {soil_moisture:.1f}%: estrés severo")
         else:
             confidence -= 0.1
@@ -240,9 +244,11 @@ class WaterStressRiskModel(BaseRiskModel):
             probability = balance_score * (1 - soil_weight) + soil_score * soil_weight
         elif balance_score is not None:
             probability = balance_score
+            if probability < ALERT_SCORE <= probability * (1 - soil_weight) + DRIEST_SOIL_SCORE * soil_weight:
+                confidence = 0.0  # a dry soil would make it a stress: unknown, so it does not end one
         elif soil_score is not None:
             probability = soil_score
-            if probability < 50.0:
+            if probability < ALERT_SCORE:
                 confidence = 0.0  # a soil that is not dry does not end a stress without the balance
         else:
             probability = 0.0
