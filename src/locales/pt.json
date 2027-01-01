@@ -15,6 +15,7 @@
     "loading": "Loading…",
     "notifications_moved": "A configuração dos canais de notificação foi movida para o módulo Notificações.",
     "go_to_notifications": "Ir para Notificações",
+    "notifications_inactive": "Para receber avisos, o módulo Notificações tem de estar ativado na organização. Depois de ativado, os avisos começam a chegar na hora seguinte.",
     "saving": "Saving…",
     "subscriptions": "Alert subscriptions",
     "empty": "No alert types",

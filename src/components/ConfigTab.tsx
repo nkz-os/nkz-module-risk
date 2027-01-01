@@ -12,6 +12,8 @@ const App: React.FC = () => {
   const [catalog, setCatalog] = useState<CatalogItem[]>([]);
   const [subs, setSubs] = useState<Map<string, Subscription>>(new Map());
   const [loading, setLoading] = useState(true);
+  // null = not known (still loading, or the module list could not be read): no link, no claim.
+  const [notificationsEnabled, setNotificationsEnabled] = useState<boolean | null>(null);
 
   const load = async () => {
     try {
@@ -30,6 +32,10 @@ const App: React.FC = () => {
 
   useEffect(() => {
     load();
+    api
+      .getEnabledModuleIds()
+      .then((ids) => setNotificationsEnabled(ids.includes('notifications')))
+      .catch(() => setNotificationsEnabled(null));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -70,13 +76,19 @@ const App: React.FC = () => {
     <div className="p-6 space-y-6 max-w-4xl">
       {/* ── Notificaciones ── */}
       <div className="rounded-xl border border-nkz-border bg-nkz-info-soft p-4 text-sm text-nkz-text-primary flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <span>{t('config.notifications_moved')}</span>
-        <a
-          href="/notifications"
-          className="text-sm font-medium text-nkz-accent-base hover:underline whitespace-nowrap"
-        >
-          {t('config.go_to_notifications')} &rarr;
-        </a>
+        {notificationsEnabled === false ? (
+          <span>{t('config.notifications_inactive')}</span>
+        ) : (
+          <span>{t('config.notifications_moved')}</span>
+        )}
+        {notificationsEnabled === true && (
+          <a
+            href="/notifications"
+            className="text-sm font-medium text-nkz-accent-base hover:underline whitespace-nowrap"
+          >
+            {t('config.go_to_notifications')} &rarr;
+          </a>
+        )}
       </div>
 
       {/* ── Suscripciones ── */}

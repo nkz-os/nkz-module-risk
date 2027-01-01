@@ -73,8 +73,17 @@ export function useModuleApi() {
     getToken,
     getTenantId,
   });
+  // Platform routes (outside /api/risk), e.g. which modules are enabled for the tenant.
+  const platform = new NKZClient({
+    baseUrl: API_BASE,
+    getToken,
+    getTenantId,
+  });
 
   return {
+    /** Ids of the modules enabled for the tenant that this user can open. */
+    getEnabledModuleIds: async () =>
+      (await platform.get<Array<{ id: string }>>('/api/modules/me')).map((m) => m.id),
     getAlerts: (status?: 'active' | 'resolved' | 'expired' | 'dismissed' | 'all') =>
       client.get<{ alerts: AlertItem[]; count: number }>(
         status ? `/alerts?status=${encodeURIComponent(status)}` : '/alerts',

@@ -15,6 +15,7 @@
     "loading": "Loading…",
     "notifications_moved": "La configuració dels canals de notificació s'ha traslladat al mòdul Notificacions.",
     "go_to_notifications": "Ves a Notificacions",
+    "notifications_inactive": "Per rebre avisos, el mòdul Notificacions ha d'estar activat a l'organització. Un cop activat, els avisos comencen a arribar en l'hora següent.",
     "saving": "Saving…",
     "subscriptions": "Alert subscriptions",
     "empty": "No alert types",

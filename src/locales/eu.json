@@ -15,6 +15,7 @@
     "loading": "Loading…",
     "notifications_moved": "Jakinarazpen-kanalen konfigurazioa Jakinarazpenak modulura eraman da.",
     "go_to_notifications": "Joan Jakinarazpenetara",
+    "notifications_inactive": "Abisuak jasotzeko, Jakinarazpenak modulua aktibatuta egon behar da erakundean. Aktibatu ondoren, abisuak hurrengo orduan hasten dira iristen.",
     "saving": "Saving…",
     "subscriptions": "Alert subscriptions",
     "empty": "No alert types",
