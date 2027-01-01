@@ -115,6 +115,12 @@ def _prepare_data_sources(tenant_id, risk, entity, orion, conn, settings) -> Dic
         else:
             logger.debug("no series for %s.%s (duration_minutes unsupported)", src, attr)
 
+    # El balance de agua compara la lluvia y la ET0 de un mismo día ya cerrado.
+    if risk.get("model_type") == "water_stress" and parcel_id:
+        closed = weather_source.fetch_closed_day(settings.orion_ld_url, tenant_id, parcel_id)
+        if closed:
+            data.setdefault("weather", {})["closed_day"] = closed
+
     # Series para modelos epidemiológicos (temperatura diaria + LWD + lluvia 48h).
     if risk.get("model_type") in DISEASE_MODEL_TYPES and parcel_id:
         w = data.setdefault("weather", {})

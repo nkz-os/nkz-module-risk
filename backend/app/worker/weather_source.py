@@ -142,11 +142,6 @@ def flatten_weather_observed(entity: Dict[str, Any]) -> Dict[str, Any]:
     if observed_at:
         flat["observed_at"] = observed_at
 
-    precip = flat.get("precip_mm")
-    eto = flat.get("eto_mm")
-    if precip is not None and eto is not None:
-        flat["water_balance"] = precip - eto
-
     return flat
 
 
@@ -232,6 +227,42 @@ def fetch_parcel_weather(
         )
 
     return flat
+
+
+# The closed day of yesterday arrives some hours into today; older than the day before it is stale.
+CLOSED_DAY_MAX_AGE_DAYS = 2
+
+
+def fetch_closed_day(
+    orion_url: str, tenant_id: str, parcel_id: str,
+    timeout: int = DEFAULT_TIMEOUT, today: Optional[date] = None,
+) -> Dict[str, Any]:
+    """Rain and ET0 of the last finished day of a parcel; {} when there is no recent one.
+
+    Both belong to the same whole day. The running WeatherObserved cannot give that: its
+    rain and its ET0 need not cover the same hours.
+    """
+    entity = _get_entity(
+        orion_url, _headers(tenant_id), f"{weather_observed_id(tenant_id, parcel_id)}-daily", timeout
+    )
+    if not entity:
+        return {}
+    observed = attribute_value(entity, "dateObserved")
+    if isinstance(observed, dict):
+        observed = observed.get("@value")
+    try:
+        day = date.fromisoformat(str(observed)[:10])
+    except ValueError:
+        logger.warning("closed day without a usable date for parcel %s", parcel_id)
+        return {}
+    age = ((today or datetime.now(timezone.utc).date()) - day).days
+    if not 0 <= age <= CLOSED_DAY_MAX_AGE_DAYS:
+        return {}
+    precip = _as_float(attribute_value(entity, "precipitation"))
+    eto = _as_float(attribute_value(entity, "et0"))
+    if precip is None or eto is None:
+        return {}
+    return {"date": day.isoformat(), "precip_mm": precip, "eto_mm": eto}
 
 
 # A season total is only meaningful if the series covers the season. The feed

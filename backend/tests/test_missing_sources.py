@@ -76,7 +76,8 @@ def test_no_data_leaves_the_alert_as_it_is(risk, series):
 
 
 CALM = {"temp_avg": 10.0, "humidity": 40.0, "wind_speed_ms": 1.0, "delta_t": 5.0, "precip_mm": 0.0,
-        "eto_mm": 0.0, "soil_moisture_0_10cm": 25.0}
+        "eto_mm": 0.0, "soil_moisture_0_10cm": 25.0,
+        "closed_day": {"precip_mm": 1.0, "eto_mm": 0.0}}
 
 
 @pytest.mark.parametrize("risk", NOTHING, ids=[r["alert_type"] for r in NOTHING])

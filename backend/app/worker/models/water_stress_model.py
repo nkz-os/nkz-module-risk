@@ -17,7 +17,7 @@
 #     ratio > 1.6 → severe
 #
 #   PRIORITY 3 — Water balance from weather (fallback)
-#     precip - ETo, same thresholds as before
+#     precip - ETo of the last finished day, never of the running one
 #
 #   PRIORITY 4 — Soil moisture (secondary fallback)
 #
@@ -171,8 +171,9 @@ class WaterStressRiskModel(BaseRiskModel):
                 0.0, "no_data", ["Missing weather data"], 0.0, "none"
             )
 
-        precip = weather_data.get("precip_mm")
-        eto = weather_data.get("eto_mm")
+        closed_day = weather_data.get("closed_day") or {}
+        precip = closed_day.get("precip_mm")
+        eto = closed_day.get("eto_mm")
         soil_moisture: Optional[float] = weather_data.get("soil_moisture_0_10cm")
 
         if precip is None and eto is None and soil_moisture is None:
@@ -241,6 +242,8 @@ class WaterStressRiskModel(BaseRiskModel):
             probability = balance_score
         elif soil_score is not None:
             probability = soil_score
+            if probability < 50.0:
+                confidence = 0.0  # a soil that is not dry does not end a stress without the balance
         else:
             probability = 0.0
             confidence = 0.0
