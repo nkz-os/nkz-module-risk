@@ -57,12 +57,26 @@ class Broker:
         return self.parcels[entity_id]
 
 
-def worker(tenants, fetch, config=CONFIG, slow=0.0, publish=None):
+def worker(tenants, fetch, config=CONFIG, slow=0.0, publish=None, rules=None, catalogue_fails=0):
     """Corre `main` de verdad; `fetch(tenant, parcel, n)` responde a la llamada n de esa parcela."""
     clock, calls, published, waits = [0.0], [], [], []
     conn = MagicMock()
     cur = conn.cursor.return_value.__enter__.return_value
-    cur.fetchall.side_effect = [[{"tenant_id": t} for t in tenants]] + [[{**RISK, "model_config": config}]] * len(tenants)
+    rules = [{**RISK, "model_config": config}] if rules is None else rules
+    fails, broken = [catalogue_fails], [False]
+    conn.rollback.side_effect = lambda: broken.__setitem__(0, False)
+
+    def fetchall():
+        if "module_tenant_plan" in cur.execute.call_args[0][0]:
+            return [{"tenant_id": t} for t in tenants]
+        if fails[0]:
+            fails[0] -= 1
+            broken[0] = True
+        if broken[0]:  # como PostgreSQL: nada más hasta deshacer la transacción
+            raise RuntimeError("database")
+        return rules
+
+    cur.fetchall.side_effect = fetchall
     cur.fetchone.return_value = None
 
     def answer(url, tenant, parcel_id, horizon, **_):
@@ -102,7 +116,7 @@ def worker(tenants, fetch, config=CONFIG, slow=0.0, publish=None):
             patch.object(fa, "publish_alert", side_effect=write), \
             patch.object(fa.lifecycle, "mark", side_effect=mark), \
             patch.object(processor.sources, "fetch_parcel_crop_health", return_value=None), \
-            patch.object(fr, "retry_missing", side_effect=lambda c, s, led: real(c, s, led, lambda: clock[0], rest)):
+            patch.object(fr, "retry_missing", side_effect=lambda c, s, led, again: real(c, s, led, again, lambda: clock[0], rest)):
         code = processor.main()
     return MagicMock(code=code, calls=calls, published=published, waits=waits, seconds=clock[0])
 
@@ -241,6 +255,81 @@ def test_a_broker_down_in_the_retry_is_red_and_does_not_break_the_pass():
     broker = Broker([parcel("a")])
     with patch.object(broker, "get_entity", side_effect=RuntimeError("down")):
         assert worker({"acme": broker}, lambda *a: DOWN).code == 1
+
+
+class Deaf(Broker):
+    """Falla al leer `kind` las primeras `times` veces."""
+
+    def __init__(self, parcels, kind, times, alerts=()):
+        super().__init__(parcels, alerts)
+        self.kind, self.times = kind, times
+
+    def query_entities(self, type=None, offset=0, **_):
+        if type == self.kind and self.times:
+            self.times -= 1
+            raise RuntimeError("broker")
+        return super().query_entities(type, offset)
+
+
+@pytest.mark.parametrize("kind", ["Alert", "AgriParcel"])
+def test_a_tenant_that_could_not_be_evaluated_is_red_and_the_others_go_first(kind, caplog):
+    deaf = Deaf([parcel("a")], kind, times=99)
+    out = worker({"acme": deaf, "demo-coop": Broker([parcel("b")])}, lambda *a: forecast(1.0))
+    assert out.code == 1 and out.waits == [30.0, 90.0]
+    assert [p for p, _, _ in out.published] == ["b"]
+    assert "tenants_not_evaluated=1 parcels=1 with_data=1 recovered=0 missing=0" in summary(caplog)
+
+
+@pytest.mark.parametrize("kind", ["Alert", "AgriParcel"])
+def test_it_is_evaluated_again_and_green_when_the_broker_answers(kind, caplog):
+    out = worker({"acme": Deaf([parcel("a")], kind, times=1)}, lambda *a: forecast(1.0))
+    assert (out.code, out.waits) == (0, [30.0]) and [p for p, _, _ in out.published] == ["a"]
+    assert "tenants_not_evaluated=0" in summary(caplog)
+
+
+def test_without_the_alerts_nothing_is_written_or_closed():
+    stored = Broker([parcel("a"), parcel("b")])
+    worker({"acme": stored}, lambda *a: forecast(1.0))
+    deaf = Deaf([parcel("a"), parcel("b")], "Alert", 99, alerts=stored.alerts.values())
+    # Una parcela sin frío (cerraría su aviso) y otra con frío (lo reescribiría o publicaría).
+    answer = lambda t, p, n: forecast() if p == "a" else forecast(-5.0)  # noqa: E731
+    out = worker({"acme": deaf}, answer)
+    assert out.code == 1 and out.published == [] and deaf.marked == []
+    # Control: con los avisos leídos, hace las dos cosas.
+    deaf.times = 0
+    out = worker({"acme": deaf}, answer)
+    assert out.code == 0 and [p for p, _, _ in out.published] == ["b"] and len(deaf.marked) == 1
+
+
+def test_a_database_failure_is_rolled_back_and_tried_again():
+    out = worker({"acme": Broker([parcel("a")])}, lambda *a: forecast(1.0), catalogue_fails=1)
+    assert out.code == 0 and len(out.published) == 1
+
+
+def test_a_failure_of_another_risk_does_not_change_the_result():
+    other = {**RISK, "alert_type": "other", "model_type": "threshold", "target_sdm_type": "Device"}
+    broker = Deaf([parcel("a")], "Device", times=99)
+    out = worker({"acme": broker}, lambda *a: forecast(1.0), rules=[other, RISK])
+    assert (out.code, out.waits) == (0, []) and len(out.published) == 1
+
+
+@pytest.mark.parametrize("rules", [[], [{**RISK, "alert_type": "other", "model_type": "none"}]])
+def test_without_a_frost_rule_there_is_nothing_to_evaluate(rules):
+    out = worker({"acme": Broker([parcel("a")])}, lambda *a: forecast(), rules=rules)
+    assert (out.code, out.waits, out.calls) == (0, [], [])
+
+
+def test_evaluating_a_tenant_again_also_stops_at_five_minutes(caplog):
+    deaf = Deaf([parcel(f"p{i}") for i in range(40)], "Alert", times=1)
+    out = worker({"acme": deaf}, lambda *a: forecast(), slow=29.0)
+    assert out.code == 1 and out.seconds <= fr.BUDGET_S
+    assert "'out_of_time':" in summary(caplog)
+
+
+def test_two_frost_rules_are_both_retried():
+    rules = [{**RISK, "alert_type": "frost"}, {**RISK, "alert_type": "frost_late"}]
+    out = worker({"acme": Broker([parcel("a")])}, lambda t, p, n: DOWN if n <= 2 else forecast(), rules=rules)
+    assert out.code == 0 and len(out.calls) == 4
 
 
 @pytest.mark.parametrize("location, usable", [

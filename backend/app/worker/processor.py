@@ -8,7 +8,7 @@ crop-health) se consume como una alerta de categoría `crop`.
 import logging
 import sys
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Callable, Dict, List, Optional, Set
 
 from nkz_platform_sdk import SyncOrionClient
 
@@ -200,6 +200,7 @@ def _evaluate_crop_stress(
 def _evaluate_frost_risk(
     orion, conn, settings, tenant_id, risk, existing, touched, now, parcel_filter,
     ledger: Optional[frost_retry.FrostLedger] = None,
+    out_of_time: Callable[[], bool] = lambda: False,
 ) -> Dict[str, int]:
     """Aviso de helada por noche: una evaluación por parcela, aislada de las demás."""
     ledger = ledger if ledger is not None else frost_retry.FrostLedger()
@@ -213,7 +214,11 @@ def _evaluate_frost_risk(
         if applicable and _parcel_crop_group(orion, entity) not in applicable:
             continue
         counts["frost_parcels"] += 1
-        ledger.parcels[tenant_id] += 1
+        ledger.parcels.setdefault(tenant_id, set()).add(entity_id)
+        if out_of_time():
+            counts["frost_no_data"] += 1
+            ledger.no_data(tenant_id, risk, entity, frost_retry.OUT_OF_TIME)
+            continue
         try:
             outcome = frost_alerts.process_frost_parcel(
                 orion, conn, settings, tenant_id, risk, entity, existing, touched, now, breaker
@@ -254,6 +259,8 @@ def _evaluate_risks(
     settings = get_settings()
     catalog = _get_catalog(conn)
     if not catalog:
+        if ledger is not None:
+            ledger.unevaluated.discard(tenant_id)
         return {"evaluated": 0, "errors": 0, "frost_no_data": 0, "frost_parcels": 0}
 
     evaluated = errors = frost_no_data = frost_parcels = 0
@@ -268,6 +275,9 @@ def _evaluate_risks(
             logger.error("Alert lifecycle: no se pudo leer el estado previo (%s); se omite el tenant", e)
             return {"evaluated": 0, "errors": 1, "frost_no_data": 0, "frost_parcels": 0}
 
+        frost_left = sum(r.get("model_type") == "frost" for r in catalog)
+        if ledger is not None and not frost_left:
+            ledger.unevaluated.discard(tenant_id)  # sin regla de helada no hay nada que evaluar
         for risk in _frost_first(catalog):
             if risk.get("model_type") == "frost":
                 fc = _evaluate_frost_risk(
@@ -278,6 +288,9 @@ def _evaluate_risks(
                 errors += fc["errors"]
                 frost_no_data += fc["frost_no_data"]
                 frost_parcels += fc["frost_parcels"]
+                frost_left -= 1
+                if ledger is not None and not frost_left:
+                    ledger.unevaluated.discard(tenant_id)
                 continue
             model = RiskModelFactory.create_model(
                 risk["alert_type"], risk["category"], risk["model_config"], risk["model_type"]
@@ -368,6 +381,21 @@ def _evaluate_risks(
             "frost_parcels": frost_parcels}
 
 
+def _evaluate_frost_again(
+    conn, tenant_id: str, ledger: frost_retry.FrostLedger, out_of_time: Callable[[], bool],
+) -> None:
+    """Solo la helada de un tenant que no se pudo evaluar; sin sus Alert leídas, lanza y no escribe."""
+    settings = get_settings()
+    conn.rollback()  # si lo que falló fue la base, la transacción sigue rota
+    rules = [r for r in _get_catalog(conn) if r.get("model_type") == "frost"]
+    with SyncOrionClient(tenant_id, base_url=settings.orion_ld_url, context_url=settings.context_url) as orion:
+        existing = lifecycle.load_existing(orion)
+        for risk in rules:
+            _evaluate_frost_risk(orion, conn, settings, tenant_id, risk, existing, set(),
+                                 datetime.now(timezone.utc), None, ledger, out_of_time)
+    ledger.unevaluated.discard(tenant_id)
+
+
 def evaluate_risks_for_tenant(
     conn, tenant_id: str, ledger: Optional[frost_retry.FrostLedger] = None,
 ) -> Dict[str, int]:
@@ -384,8 +412,9 @@ def main() -> int:
     """CLI del worker (modo batch): evalúa todos los tenants activos una vez.
 
     Al final reintenta las parcelas que se quedaron sin dato de helada. Devuelve 1, para que
-    el CronJob salga como fallido y se vea, si aún falta alguna que podría tenerlo o si el
-    catálogo sin configurar deja a oscuras a un tenant; si no, 0. Una parcela sin ubicación
+    el CronJob salga como fallido y se vea, si aún falta alguna que podría tenerlo, si la
+    helada de un tenant no se ha podido evaluar o si el catálogo sin configurar deja a
+    oscuras a un tenant; si no, 0. Una parcela sin ubicación
     se cuenta y no cambia la salida; las demás causas, tampoco.
     """
     from app.db import get_conn
@@ -400,12 +429,16 @@ def main() -> int:
             )
             tenants = [r["tenant_id"] for r in cur.fetchall()]
         for tenant_id in tenants:
+            ledger.unevaluated.add(tenant_id)  # hasta que acabe su helada
             try:
                 result = evaluate_risks_for_tenant(conn, tenant_id, ledger)
                 logger.info("tenant=%s result=%s", tenant_id, result)
             except Exception as e:
                 logger.error("tenant=%s failed: %s", tenant_id, e)
-        frost_retry.retry_missing(conn, get_settings(), ledger)
+        frost_retry.retry_missing(
+            conn, get_settings(), ledger,
+            lambda tenant_id, out_of_time: _evaluate_frost_again(conn, tenant_id, ledger, out_of_time),
+        )
     finally:
         conn.close()
     ledger.log_summary()
