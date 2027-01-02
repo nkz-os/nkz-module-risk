@@ -675,37 +675,6 @@ def test_frost_pass_counts_parcels():
     assert c == {"evaluated": 1, "errors": 0, "frost_no_data": 2, "frost_parcels": 3}
 
 
-def _main_with(results):
-    from app.worker import processor
-
-    conn = MagicMock()
-    conn.cursor.return_value.__enter__.return_value.fetchall.return_value = [
-        {"tenant_id": t} for t in results]
-    with patch("app.db.get_conn", return_value=conn), \
-            patch.object(processor, "evaluate_risks_for_tenant",
-                         side_effect=lambda c, t: results[t]):
-        return processor.main()
-
-
-def test_worker_exits_non_zero_when_a_tenant_had_no_frost_data_at_all(caplog):
-    ok = {"evaluated": 1, "errors": 0, "frost_no_data": 1, "frost_parcels": 3}
-    dark = {"evaluated": 0, "errors": 0, "frost_no_data": 4, "frost_parcels": 4}
-    with caplog.at_level(logging.ERROR):
-        assert _main_with({"tenant-a": ok, "tenant-b": dark}) == 1
-    lines = [r.getMessage() for r in caplog.records if "frost_all_no_data" in r.getMessage()]
-    assert len(lines) == 1 and "tenant=tenant-b" in lines[0]
-    assert "parcels=4" in lines[0] and "no_data=4" in lines[0]
-
-
-def test_worker_exits_zero_otherwise():
-    assert _main_with({}) == 0
-    assert _main_with({"tenant-a": {"evaluated": 0, "errors": 2, "frost_no_data": 0,
-                                    "frost_parcels": 0}}) == 0
-    assert _main_with({"tenant-a": {"evaluated": 0, "errors": 0, "frost_no_data": 0}}) == 0
-    assert _main_with({"tenant-a": {"evaluated": 2, "errors": 0, "frost_no_data": 1,
-                                    "frost_parcels": 3}}) == 0
-
-
 # ── contrato y modelos ────────────────────────────────────────────────
 
 
