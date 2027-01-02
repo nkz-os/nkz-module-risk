@@ -57,14 +57,23 @@ class Broker:
         return self.parcels[entity_id]
 
 
-def worker(tenants, fetch, config=CONFIG, slow=0.0, publish=None, rules=None, catalogue_fails=0):
+def worker(tenants, fetch, config=CONFIG, slow=0.0, publish=None, rules=None, catalogue_fails=0, catalogue_empty=0, database=None):
     """Corre `main` de verdad; `fetch(tenant, parcel, n)` responde a la llamada n de esa parcela."""
     clock, calls, published, waits = [0.0], [], [], []
     conn = MagicMock()
     cur = conn.cursor.return_value.__enter__.return_value
     rules = [{**RISK, "model_config": config}] if rules is None else rules
-    fails, broken = [catalogue_fails], [False]
-    conn.rollback.side_effect = lambda: broken.__setitem__(0, False)
+    fails, broken, empty = [catalogue_fails], [False], [catalogue_empty]
+    database = {} if database is None else database
+    database.update(broken=broken, open=False, open_while_waiting=[])
+
+    def rollback():
+        broken[0] = database["open"] = False
+
+    def execute(*a, **k):
+        database["open"] = True
+
+    conn.rollback.side_effect, cur.execute.side_effect = rollback, execute
 
     def fetchall():
         if "module_tenant_plan" in cur.execute.call_args[0][0]:
@@ -74,6 +83,9 @@ def worker(tenants, fetch, config=CONFIG, slow=0.0, publish=None, rules=None, ca
             broken[0] = True
         if broken[0]:  # como PostgreSQL: nada más hasta deshacer la transacción
             raise RuntimeError("database")
+        if empty[0]:
+            empty[0] -= 1
+            return []
         return rules
 
     cur.fetchall.side_effect = fetchall
@@ -100,6 +112,7 @@ def worker(tenants, fetch, config=CONFIG, slow=0.0, publish=None, rules=None, ca
 
     def rest(s):
         waits.append(s)
+        database["open_while_waiting"].append(database["open"])
         clock[0] += s
 
     def mark(orion, aid, status, now):
@@ -352,10 +365,93 @@ def test_a_failure_of_another_risk_does_not_change_the_result():
     assert (out.code, out.waits) == (0, []) and len(out.published) == 1
 
 
-@pytest.mark.parametrize("rules", [[], [{**RISK, "alert_type": "other", "model_type": "none"}]])
-def test_without_a_frost_rule_there_is_nothing_to_evaluate(rules):
+def test_without_a_frost_rule_it_is_green_and_says_so(caplog):
+    rules = [{**RISK, "alert_type": "other", "model_type": "none"}]
     out = worker({"acme": Broker([parcel("a")])}, lambda *a: forecast(), rules=rules)
     assert (out.code, out.waits, out.calls) == (0, [], [])
+    assert "frost_rules=0 tenants_not_evaluated=0" in summary(caplog)
+    worker({"acme": Broker([parcel("a")])}, lambda *a: forecast())
+    assert "frost_rules=1 tenants_not_evaluated=0" in summary(caplog)
+
+
+@pytest.mark.parametrize("times, code, left", [(1, 0, 0), (99, 1, 1)])
+def test_an_empty_catalogue_is_a_failure_of_ours(times, code, left, caplog):
+    out = worker({"acme": Broker([parcel("a")])}, lambda *a: forecast(1.0), catalogue_empty=times)
+    assert out.code == code and len(out.published) == 1 - code
+    assert f"tenants_not_evaluated={left}" in summary(caplog)
+
+
+def muted_reads(database, seen):
+    """La lectura del interruptor de vibración, que necesita la transacción sana."""
+    def read(conn, *a):
+        seen.append(database["broken"][0])
+        return False
+    return patch.object(fa, "_is_muted", side_effect=read)
+
+
+def test_a_transaction_left_broken_by_another_risk_does_not_reach_the_retry():
+    database, seen = {"broken": [True]}, []
+    conn = MagicMock()
+    conn.rollback.side_effect = lambda: database["broken"].__setitem__(0, False)
+    ledger = fr.FrostLedger()
+    ledger.no_data("acme", RISK, parcel("a"), "weather_unavailable")
+    with muted_reads(database, seen), \
+            patch.object(fr, "SyncOrionClient", return_value=Broker([parcel("a")])), \
+            patch.object(sources, "fetch_frost_nights", return_value=forecast(1.0)), \
+            patch.object(fa, "publish_alert", return_value=True):
+        fr._retry_tenant(conn, MagicMock(), "acme", ledger, lambda: 300.0)
+    assert seen == [False] and not ledger.missing
+
+
+def test_a_parcel_that_breaks_the_transaction_does_not_reach_the_next():
+    database, seen, writes = {}, [], []
+
+    def publish(_):
+        writes.append(1)
+        if len(writes) == 1:
+            database["broken"][0] = True
+            raise RuntimeError("write")
+        return True
+
+    with muted_reads(database, seen):
+        out = worker({"acme": Broker([parcel("a"), parcel("b")])},
+                     lambda t, p, n: DOWN if n == 1 else forecast(1.0), publish=publish, database=database)
+    assert out.code == 0 and seen and not any(seen)
+
+
+def test_no_transaction_stays_open_while_waiting():
+    database = {}
+    out = worker({"acme": Broker([parcel("a")])}, lambda *a: DOWN, database=database)
+    assert out.waits == [30.0, 90.0] and database["open_while_waiting"] == [False, False]
+
+
+def test_a_dead_connection_does_not_stop_the_retry():
+    ledger = fr.FrostLedger()
+    ledger.unevaluated.add("acme")
+    conn, asked = MagicMock(), []
+    conn.rollback.side_effect = RuntimeError("closed")
+    fr.retry_missing(conn, MagicMock(), ledger, lambda t, o: asked.append(t), lambda: 0.0, lambda s: None)
+    assert asked == ["acme", "acme"]
+
+
+def test_a_tenant_evaluated_again_in_full_leaves_nothing_missing_and_counts_once(caplog):
+    class HalfDeaf(Broker):
+        """Falla al leer las parcelas de la segunda regla, la primera vez."""
+        reads = 0
+
+        def query_entities(self, type=None, offset=0, **_):
+            if type == "AgriParcel":
+                self.reads += 1
+                if self.reads == 2:
+                    raise RuntimeError("broker")
+            return super().query_entities(type, offset)
+
+    rules = [{**RISK, "alert_type": "frost"}, {**RISK, "alert_type": "frost_late"}]
+    out = worker({"acme": HalfDeaf([parcel("a"), parcel("b")])},
+                 lambda t, p, n: DOWN if p == "b" and n == 1 else forecast(), rules=rules)
+    assert (out.code, out.waits) == (0, [30.0])
+    assert [p for _, p in out.calls] == ["a", "b"] + ["a", "b"] * 2  # «b» no se pregunta otra vez
+    assert "parcels=2 with_data=3 recovered=1 missing=0" in summary(caplog)
 
 
 def test_evaluating_a_tenant_again_also_stops_at_five_minutes(caplog):
@@ -377,3 +473,15 @@ def test_two_frost_rules_are_both_retried():
     ("x", False)])
 def test_has_location(location, usable):
     assert fr.has_location({"location": location}) is usable
+
+
+def test_a_parcel_is_in_one_figure_only_however_often_it_is_evaluated():
+    ledger, p = fr.FrostLedger(), parcel("a")
+    figures = lambda: (len(ledger.with_data), len(ledger.recovered), len(ledger.missing))  # noqa: E731
+    steps = [("data", (1, 0, 0)), ("data", (1, 0, 0)), ("none", (0, 0, 1)), ("data", (0, 1, 0)), ("data", (0, 1, 0))]
+    for what, expected in steps:
+        if what == "data":
+            ledger.has_data("acme", RISK, p["id"])
+        else:
+            ledger.no_data("acme", RISK, p, "partial")
+        assert figures() == expected

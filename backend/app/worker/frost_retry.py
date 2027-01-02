@@ -58,12 +58,23 @@ class FrostLedger:
     risks: Dict[Key, Dict[str, Any]] = field(default_factory=dict)
     # Tenants cuya helada no se ha podido evaluar: ni siquiera se sabe cuántas parcelas faltan.
     unevaluated: Set[str] = field(default_factory=set)
-    with_data: int = 0
-    recovered: int = 0
+    with_data: Set[Key] = field(default_factory=set)
+    recovered: Set[Key] = field(default_factory=set)
+    frost_rules: int = 0  # reglas de helada activas en el catálogo, que es común a todos
+
+    def has_data(self, tenant_id: str, risk: Dict[str, Any], entity_id: str) -> None:
+        """Evaluada con dato. Una parcela puede pasar dos veces si se repite su tenant entero."""
+        key = (tenant_id, entity_id, risk["alert_type"])
+        if self.missing.pop(key, None) is not None:
+            self.recovered.add(key)
+        elif key not in self.recovered:
+            self.with_data.add(key)
 
     def no_data(self, tenant_id: str, risk: Dict[str, Any], entity: Dict[str, Any], reason: str) -> None:
         key = (tenant_id, entity["id"], risk["alert_type"])
         self.missing.pop(key, None)
+        self.with_data.discard(key)
+        self.recovered.discard(key)
         if reason == "weather_unavailable" and not has_location(entity):
             reason = NO_LOCATION
         if reason in NEVER:
@@ -89,17 +100,26 @@ class FrostLedger:
         why = Counter([*self.missing.values(), *self.never.values()])
         logger.log(
             logging.ERROR if self.failed() else logging.INFO,
-            "frost_summary tenants_not_evaluated=%d parcels=%d with_data=%d recovered=%d missing=%d "
-            "never=%d reasons=%s",
-            len(self.unevaluated), sum(len(p) for p in self.parcels.values()), self.with_data, self.recovered, len(self.missing),
-            len(self.never), dict(sorted(why.items())),
+            "frost_summary frost_rules=%d tenants_not_evaluated=%d parcels=%d with_data=%d recovered=%d "
+            "missing=%d never=%d reasons=%s",
+            self.frost_rules, len(self.unevaluated), sum(len(p) for p in self.parcels.values()),
+            len(self.with_data), len(self.recovered), len(self.missing), len(self.never), dict(sorted(why.items())),
         )
+
+
+def _rollback(conn) -> None:
+    """Cierra la transacción abierta o rota. Si ni eso se puede, se anota y se sigue."""
+    try:
+        conn.rollback()
+    except Exception as e:
+        logger.error("frost retry rollback failed: %s", e)
 
 
 def _retry_tenant(conn, settings, tenant_id: str, ledger: FrostLedger, left: Callable[[], float]) -> None:
     # Primero las que el freno dejó sin preguntar: si no, las que fallan taparían siempre al resto.
     keys = sorted((k for k in ledger.missing if k[0] == tenant_id),
                   key=lambda k: ledger.missing[k] != frost_alerts.REASON_BREAKER_OPEN)
+    _rollback(conn)  # otro riesgo pudo dejarla rota
     breaker = frost_alerts.FrostBreaker()
     if any(ledger.missing[k] == frost_alerts.REASON_BREAKER_OPEN for k in keys):
         # El servicio no respondía: a la primera caída se deja el tenant para la vuelta siguiente.
@@ -126,13 +146,13 @@ def _retry_tenant(conn, settings, tenant_id: str, ledger: FrostLedger, left: Cal
             except Exception as e:
                 logger.error("frost retry tenant=%s parcel_id=%s: %s", tenant_id, key[1], e)
                 ledger.missing[key] = EVALUATION_FAILED
+                _rollback(conn)
                 continue
             if outcome == frost_alerts.NO_DATA:
                 ledger.no_data(tenant_id, ledger.risks[key], entity,
                                breaker.no_data.get(key[1], ledger.missing[key]))
             else:
-                del ledger.missing[key]
-                ledger.recovered += 1
+                ledger.has_data(tenant_id, ledger.risks[key], key[1])
 
 
 def retry_missing(
@@ -150,6 +170,7 @@ def retry_missing(
     for wait in WAITS_S:
         if not (ledger.missing or ledger.unevaluated) or left() < wait + PARCEL_S:
             return
+        _rollback(conn)  # sin transacción abierta durante la espera
         sleep(wait)
         tenants: List[str] = list(dict.fromkeys(t for t, _, _ in ledger.missing))
         for tenant_id in sorted(ledger.unevaluated):
