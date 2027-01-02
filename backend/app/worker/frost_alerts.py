@@ -283,6 +283,11 @@ def _resolve(
     return True
 
 
+def keep_ahead(existing: Dict[str, Dict[str, Any]], entity_id: str, now: datetime) -> Set[str]:
+    """Las Alert de la parcela con noches por delante: sin evaluarla, no pueden caducar."""
+    return set(keep_alive_ids(_spells_of(_frost_alerts_of(existing, entity_id)), now.date()))
+
+
 # Resultado de la parcela con varias cadenas: `resolved` solo si no queda ninguna viva.
 _OUTCOME_ORDER = (PUBLISHED, UNCHANGED, SKIPPED, RESOLVED, NONE)
 

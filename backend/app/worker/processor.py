@@ -227,6 +227,7 @@ def _evaluate_frost_risk(
             logger.error("frost eval tenant=%s parcel_id=%s: %s", tenant_id, entity_id, e)
             counts["errors"] += 1
             ledger.no_data(tenant_id, risk, entity, frost_retry.EVALUATION_FAILED)
+            touched.update(frost_alerts.keep_ahead(existing, entity_id, now))
             continue
         if outcome == frost_alerts.NO_DATA:
             counts["frost_no_data"] += 1

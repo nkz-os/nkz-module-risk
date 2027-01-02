@@ -485,3 +485,37 @@ def test_a_parcel_is_in_one_figure_only_however_often_it_is_evaluated():
         else:
             ledger.no_data("acme", RISK, p, "partial")
         assert figures() == expected
+
+
+def test_a_rule_without_settings_is_not_dark_if_another_one_answers():
+    rules = [RISK, {**RISK, "alert_type": "frost_late", "model_config": {}}]
+    assert worker({"acme": Broker([parcel("a")])}, lambda *a: forecast(), rules=rules).code == 0
+    assert worker({"acme": Broker([parcel("a")])}, lambda *a: forecast(), rules=rules[1:]).code == 1
+
+
+def test_a_parcel_leaves_the_never_figure_when_it_gets_another_answer():
+    ledger, bare = fr.FrostLedger(), parcel("a", place=False)
+    for reason, never, missing in (("weather_unavailable", 1, 0), ("partial", 0, 1), ("weather_unavailable", 1, 0)):
+        ledger.no_data("acme", RISK, bare, reason)
+        assert (len(ledger.never), len(ledger.missing)) == (never, missing)
+    ledger.has_data("acme", RISK, bare["id"])
+    assert not ledger.never and len(ledger.with_data) == 1
+
+
+def test_a_database_broken_while_evaluating_a_tenant_again_does_not_reach_the_next():
+    out = worker({"acme": Broker([parcel("a")]), "demo-coop": Broker([parcel("b")])},
+                 lambda *a: forecast(1.0), catalogue_fails=3)
+    assert out.code == 0 and [p for p, _, _ in out.published] == ["b", "a"]
+
+
+def test_the_alert_of_a_parcel_that_could_not_be_evaluated_does_not_expire():
+    broker = Broker([parcel("a")])
+    worker({"acme": broker}, lambda *a: forecast(1.0))
+    old = {"value": (datetime.now(timezone.utc) - timedelta(days=5)).isoformat()}
+    next(iter(broker.alerts.values()))["dateIssued"] = old
+    out = worker({"acme": broker}, lambda *a: ValueError("bad answer"))
+    assert out.code == 1 and broker.marked == []
+    # Control: sin la parcela en la pasada, ese mismo aviso sí caduca.
+    broker.parcels.clear()
+    worker({"acme": broker}, lambda *a: forecast())
+    assert [s for _, s in broker.marked] == ["expired"]

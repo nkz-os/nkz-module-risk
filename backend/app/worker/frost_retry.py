@@ -65,6 +65,7 @@ class FrostLedger:
     def has_data(self, tenant_id: str, risk: Dict[str, Any], entity_id: str) -> None:
         """Evaluada con dato. Una parcela puede pasar dos veces si se repite su tenant entero."""
         key = (tenant_id, entity_id, risk["alert_type"])
+        self.never.pop(key, None)
         if self.missing.pop(key, None) is not None:
             self.recovered.add(key)
         elif key not in self.recovered:
@@ -73,6 +74,7 @@ class FrostLedger:
     def no_data(self, tenant_id: str, risk: Dict[str, Any], entity: Dict[str, Any], reason: str) -> None:
         key = (tenant_id, entity["id"], risk["alert_type"])
         self.missing.pop(key, None)
+        self.never.pop(key, None)
         self.with_data.discard(key)
         self.recovered.discard(key)
         if reason == "weather_unavailable" and not has_location(entity):
@@ -86,9 +88,10 @@ class FrostLedger:
     def dark_by_catalog(self) -> Set[str]:
         """Tenants a oscuras porque el catálogo no está configurado: fallo nuestro, no de la parcela."""
         out = set()
+        seen = {(t, p) for t, p, _ in self.with_data | self.recovered}
         for tenant_id in {t for (t, _, _), why in self.never.items() if why == UNCONFIGURED}:
             lost = {p for (t, p, _), why in self.never.items()
-                    if t == tenant_id and why in (UNCONFIGURED, NO_PARCEL)}
+                    if t == tenant_id and why in (UNCONFIGURED, NO_PARCEL) and (t, p) not in seen}
             if lost >= self.parcels.get(tenant_id, set()):
                 out.add(tenant_id)
         return out
