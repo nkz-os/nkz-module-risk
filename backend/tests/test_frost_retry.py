@@ -218,22 +218,32 @@ def test_an_open_breaker_asks_once_per_round_until_it_answers(caplog):
     names = [f"p{i}" for i in range(6)]
     out = worker({"acme": Broker([parcel(n) for n in names])}, lambda *a: DOWN)
     assert len(out.calls) == 3 + 1 + 1 and out.code == 1
-    assert "'breaker_open': 5" in summary(caplog)
-    up = [0]
+    # En cada vuelta, una que no se había preguntado.
+    assert [p for _, p in out.calls] == ["p0", "p1", "p2", "p3", "p4"]
+    assert "'breaker_open': 5, 'weather_unavailable': 1" in summary(caplog)
 
-    def fetch(t, p, n):
-        up[0] += 1
-        return DOWN if up[0] <= 4 else forecast()
 
-    assert worker({"acme": Broker([parcel(n) for n in names])}, fetch).code == 0
+def test_one_parcel_that_always_fails_does_not_hide_the_others(caplog):
+    names = [f"p{i}" for i in range(20)]
+    # Las tres primeras abren el freno; p0 no contesta nunca.
+    out = worker({"acme": Broker([parcel(n) for n in names])},
+                 lambda t, p, n: DOWN if p == "p0" or (p in ("p1", "p2") and n == 1) else forecast(1.0))
+    assert out.code == 1 and len(out.published) == 19
+    assert "recovered=19 missing=1" in summary(caplog)
 
 
 def test_five_minutes_in_all_whatever_the_number_of_tenants():
     tenants = {f"tenant-{i}": Broker([parcel(f"p{i}")]) for i in range(30)}
     out = worker(tenants, lambda *a: DOWN, slow=30.0)
     assert out.code == 1
-    assert out.seconds - 30 * 30.0 <= fr.BUDGET_S
+    assert out.seconds - 30 * 30.0 <= 300
     assert len(out.calls) > 30
+
+
+def test_five_minutes_also_inside_one_tenant():
+    # Contestan sin dato: el freno no se abre y solo el reloj puede parar.
+    out = worker({"acme": Broker([parcel(f"p{i}") for i in range(30)])}, lambda *a: None, slow=29.0)
+    assert out.code == 1 and out.seconds - 30 * 29.0 <= 300
 
 
 def test_a_parcel_deleted_meanwhile_is_not_missing():
@@ -244,6 +254,35 @@ def test_a_parcel_deleted_meanwhile_is_not_missing():
         return DOWN
 
     assert worker({"acme": broker}, fetch).code == 0
+
+
+@pytest.mark.parametrize("fails, code", [(1, 0), (99, 1)])
+def test_a_rejected_write_is_retried_and_red_if_it_never_works(fails, code, caplog):
+    out = worker({"acme": Broker([parcel("a")])}, lambda *a: forecast(1.0), publish=lambda n: n > fails)
+    assert out.code == code and len({aid for _, aid, _ in out.published}) == 1
+    assert ("'evaluation_failed': 1" in summary(caplog)) is bool(code)
+
+
+def test_a_parcel_without_location_behind_the_breaker_ends_as_never(caplog):
+    broker = Broker([parcel(n) for n in ("a", "b", "c")] + [parcel("d", place=False)])
+    out = worker({"acme": broker}, lambda t, p, n: None if p == "d" else DOWN if n == 1 else forecast())
+    assert out.code == 0 and "recovered=3 missing=0 never=1" in summary(caplog)
+
+
+def test_one_tenant_breaking_the_retry_does_not_stop_the_next():
+    a, b = Broker([parcel("a")]), Broker([parcel("b")])
+
+    def fetch(t, p, n):
+        a.query_entities = MagicMock(side_effect=RuntimeError("down"))
+        return DOWN if n == 1 else forecast(1.0)
+
+    assert [p for p, _, _ in worker({"acme": a, "demo-coop": b}, fetch).published] == ["b"]
+
+
+def test_the_database_failing_in_one_tenant_does_not_reach_the_next():
+    out = worker({"acme": Broker([parcel("a")]), "demo-coop": Broker([parcel("b")])},
+                 lambda *a: forecast(1.0), catalogue_fails=1)
+    assert out.code == 0 and [p for p, _, _ in out.published] == ["b", "a"]
 
 
 def test_a_failed_publish_in_a_retry_is_tried_again():
@@ -322,7 +361,7 @@ def test_without_a_frost_rule_there_is_nothing_to_evaluate(rules):
 def test_evaluating_a_tenant_again_also_stops_at_five_minutes(caplog):
     deaf = Deaf([parcel(f"p{i}") for i in range(40)], "Alert", times=1)
     out = worker({"acme": deaf}, lambda *a: forecast(), slow=29.0)
-    assert out.code == 1 and out.seconds <= fr.BUDGET_S
+    assert out.code == 1 and out.seconds <= 300
     assert "'out_of_time':" in summary(caplog)
 
 

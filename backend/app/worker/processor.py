@@ -226,7 +226,7 @@ def _evaluate_frost_risk(
         except Exception as e:
             logger.error("frost eval tenant=%s parcel_id=%s: %s", tenant_id, entity_id, e)
             counts["errors"] += 1
-            ledger.errors += 1
+            ledger.no_data(tenant_id, risk, entity, frost_retry.EVALUATION_FAILED)
             continue
         if outcome == frost_alerts.NO_DATA:
             counts["frost_no_data"] += 1
@@ -431,6 +431,7 @@ def main() -> int:
         for tenant_id in tenants:
             ledger.unevaluated.add(tenant_id)  # hasta que acabe su helada
             try:
+                conn.rollback()  # un fallo de la base en el tenant anterior no alcanza a este
                 result = evaluate_risks_for_tenant(conn, tenant_id, ledger)
                 logger.info("tenant=%s result=%s", tenant_id, result)
             except Exception as e:

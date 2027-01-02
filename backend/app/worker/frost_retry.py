@@ -32,6 +32,8 @@ BUDGET_S = 300.0
 # Lo que puede tardar una parcela (el plazo de la petición): con menos no se empieza otra.
 PARCEL_S = 30.0
 OUT_OF_TIME = "out_of_time"
+# La evaluación o la escritura de la Alert falló: había dato, pero el aviso no salió.
+EVALUATION_FAILED = "evaluation_failed"
 
 
 def has_location(entity: Dict[str, Any]) -> bool:
@@ -57,11 +59,11 @@ class FrostLedger:
     # Tenants cuya helada no se ha podido evaluar: ni siquiera se sabe cuántas parcelas faltan.
     unevaluated: Set[str] = field(default_factory=set)
     with_data: int = 0
-    errors: int = 0
     recovered: int = 0
 
     def no_data(self, tenant_id: str, risk: Dict[str, Any], entity: Dict[str, Any], reason: str) -> None:
         key = (tenant_id, entity["id"], risk["alert_type"])
+        self.missing.pop(key, None)
         if reason == "weather_unavailable" and not has_location(entity):
             reason = NO_LOCATION
         if reason in NEVER:
@@ -88,14 +90,16 @@ class FrostLedger:
         logger.log(
             logging.ERROR if self.failed() else logging.INFO,
             "frost_summary tenants_not_evaluated=%d parcels=%d with_data=%d recovered=%d missing=%d "
-            "never=%d errors=%d reasons=%s",
+            "never=%d reasons=%s",
             len(self.unevaluated), sum(len(p) for p in self.parcels.values()), self.with_data, self.recovered, len(self.missing),
-            len(self.never), self.errors, dict(sorted(why.items())),
+            len(self.never), dict(sorted(why.items())),
         )
 
 
 def _retry_tenant(conn, settings, tenant_id: str, ledger: FrostLedger, left: Callable[[], float]) -> None:
-    keys = [k for k in ledger.missing if k[0] == tenant_id]
+    # Primero las que el freno dejó sin preguntar: si no, las que fallan taparían siempre al resto.
+    keys = sorted((k for k in ledger.missing if k[0] == tenant_id),
+                  key=lambda k: ledger.missing[k] != frost_alerts.REASON_BREAKER_OPEN)
     breaker = frost_alerts.FrostBreaker()
     if any(ledger.missing[k] == frost_alerts.REASON_BREAKER_OPEN for k in keys):
         # El servicio no respondía: a la primera caída se deja el tenant para la vuelta siguiente.
@@ -121,9 +125,11 @@ def _retry_tenant(conn, settings, tenant_id: str, ledger: FrostLedger, left: Cal
                 continue
             except Exception as e:
                 logger.error("frost retry tenant=%s parcel_id=%s: %s", tenant_id, key[1], e)
+                ledger.missing[key] = EVALUATION_FAILED
                 continue
             if outcome == frost_alerts.NO_DATA:
-                ledger.missing[key] = breaker.no_data.get(key[1], ledger.missing[key])
+                ledger.no_data(tenant_id, ledger.risks[key], entity,
+                               breaker.no_data.get(key[1], ledger.missing[key]))
             else:
                 del ledger.missing[key]
                 ledger.recovered += 1
