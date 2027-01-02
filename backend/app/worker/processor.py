@@ -15,7 +15,7 @@ from nkz_platform_sdk import SyncOrionClient
 from app.alerts.contract import alert_entity_id, severity_for_score
 from app.config import get_settings
 from app.worker import alert_lifecycle as lifecycle
-from app.worker import frost_alerts, sources, weather_source
+from app.worker import frost_alerts, frost_retry, sources, weather_source
 from app.worker.alert_publisher import publish_alert
 from app.worker.models.factory import RiskModelFactory
 from app.worker.models.threshold_model import series_requests
@@ -199,8 +199,10 @@ def _evaluate_crop_stress(
 
 def _evaluate_frost_risk(
     orion, conn, settings, tenant_id, risk, existing, touched, now, parcel_filter,
+    ledger: Optional[frost_retry.FrostLedger] = None,
 ) -> Dict[str, int]:
     """Aviso de helada por noche: una evaluación por parcela, aislada de las demás."""
+    ledger = ledger if ledger is not None else frost_retry.FrostLedger()
     counts = {"evaluated": 0, "errors": 0, "frost_no_data": 0, "frost_parcels": 0}
     breaker = frost_alerts.FrostBreaker()
     for entity in _get_entities(orion, risk["target_sdm_type"]):
@@ -211,6 +213,7 @@ def _evaluate_frost_risk(
         if applicable and _parcel_crop_group(orion, entity) not in applicable:
             continue
         counts["frost_parcels"] += 1
+        ledger.parcels[tenant_id] += 1
         try:
             outcome = frost_alerts.process_frost_parcel(
                 orion, conn, settings, tenant_id, risk, entity, existing, touched, now, breaker
@@ -218,11 +221,15 @@ def _evaluate_frost_risk(
         except Exception as e:
             logger.error("frost eval tenant=%s parcel_id=%s: %s", tenant_id, entity_id, e)
             counts["errors"] += 1
+            ledger.errors += 1
             continue
+        if outcome == frost_alerts.NO_DATA:
+            counts["frost_no_data"] += 1
+            ledger.no_data(tenant_id, risk, entity, breaker.no_data.get(entity_id, "unknown"))
+            continue
+        ledger.with_data += 1
         if outcome == frost_alerts.PUBLISHED:
             counts["evaluated"] += 1
-        elif outcome == frost_alerts.NO_DATA:
-            counts["frost_no_data"] += 1
     if breaker.skipped:
         logger.error(
             "frost no_data tenant=%s reason=%s skipped=%d",
@@ -236,6 +243,7 @@ def _evaluate_risks(
     tenant_id: str,
     parcel_filter: str | None = None,
     include_crop_stress: bool = True,
+    ledger: Optional[frost_retry.FrostLedger] = None,
 ) -> Dict[str, int]:
     """Evalúa los riesgos del catálogo y publica Alert.
 
@@ -263,7 +271,8 @@ def _evaluate_risks(
         for risk in _frost_first(catalog):
             if risk.get("model_type") == "frost":
                 fc = _evaluate_frost_risk(
-                    orion, conn, settings, tenant_id, risk, existing, touched, now, parcel_filter
+                    orion, conn, settings, tenant_id, risk, existing, touched, now, parcel_filter,
+                    ledger,
                 )
                 evaluated += fc["evaluated"]
                 errors += fc["errors"]
@@ -359,9 +368,11 @@ def _evaluate_risks(
             "frost_parcels": frost_parcels}
 
 
-def evaluate_risks_for_tenant(conn, tenant_id: str) -> Dict[str, int]:
+def evaluate_risks_for_tenant(
+    conn, tenant_id: str, ledger: Optional[frost_retry.FrostLedger] = None,
+) -> Dict[str, int]:
     """Evalúa todos los riesgos activos del catálogo para un tenant (batch)."""
-    return _evaluate_risks(conn, tenant_id)
+    return _evaluate_risks(conn, tenant_id, ledger=ledger)
 
 
 def evaluate_risks_for_parcel(conn, tenant_id: str, parcel_id: str) -> Dict[str, int]:
@@ -369,26 +380,17 @@ def evaluate_risks_for_parcel(conn, tenant_id: str, parcel_id: str) -> Dict[str,
     return _evaluate_risks(conn, tenant_id, parcel_filter=parcel_id, include_crop_stress=False)
 
 
-def _frost_dark(tenant_id: str, result: Dict[str, int]) -> bool:
-    """Un tenant con parcelas de helada evaluadas y todas sin dato: nadie recibe avisos."""
-    parcels = result.get("frost_parcels", 0)
-    no_data = result.get("frost_no_data", 0)
-    if parcels > 0 and no_data >= parcels:
-        logger.error("frost_all_no_data tenant=%s parcels=%d no_data=%d", tenant_id, parcels, no_data)
-        return True
-    return False
-
-
 def main() -> int:
     """CLI del worker (modo batch): evalúa todos los tenants activos una vez.
 
-    Devuelve 1 si algún tenant tuvo helada evaluada con todas las parcelas sin dato, para
-    que el CronJob salga como fallido y se vea; si no, 0. Las demás causas no cambian la
-    salida.
+    Al final reintenta las parcelas que se quedaron sin dato de helada. Devuelve 1, para que
+    el CronJob salga como fallido y se vea, si aún falta alguna que podría tenerlo o si el
+    catálogo sin configurar deja a oscuras a un tenant; si no, 0. Una parcela sin ubicación
+    se cuenta y no cambia la salida; las demás causas, tampoco.
     """
     from app.db import get_conn
 
-    dark = False
+    ledger = frost_retry.FrostLedger()
     conn = get_conn()
     try:
         with conn.cursor() as cur:
@@ -399,14 +401,15 @@ def main() -> int:
             tenants = [r["tenant_id"] for r in cur.fetchall()]
         for tenant_id in tenants:
             try:
-                result = evaluate_risks_for_tenant(conn, tenant_id)
+                result = evaluate_risks_for_tenant(conn, tenant_id, ledger)
                 logger.info("tenant=%s result=%s", tenant_id, result)
-                dark = _frost_dark(tenant_id, result) or dark
             except Exception as e:
                 logger.error("tenant=%s failed: %s", tenant_id, e)
+        frost_retry.retry_missing(conn, get_settings(), ledger)
     finally:
         conn.close()
-    return 1 if dark else 0
+    ledger.log_summary()
+    return 1 if ledger.failed() else 0
 
 
 if __name__ == "__main__":

@@ -1,0 +1,138 @@
+"""Parcelas de helada sin dato en una pasada: cuenta, reintento con tope y salida del worker.
+
+Sin dato no se publica ni se resuelve nada, así que volver a evaluar una parcela no duplica
+avisos: el id de la Alert es el mismo y el estado se vuelve a leer del broker.
+"""
+from __future__ import annotations
+
+import logging
+import time
+from collections import Counter
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Any, Callable, Dict, List, Set, Tuple
+
+import requests
+from nkz_platform_sdk import SyncOrionClient
+
+from app.worker import alert_lifecycle as lifecycle
+from app.worker import frost_alerts
+
+logger = logging.getLogger(__name__)
+
+# Sin ellos la parcela no tendrá dato por mucho que se repita: se cuentan y no dan fallo.
+NO_LOCATION = "no_location"
+NO_PARCEL = "no_parcel"
+UNCONFIGURED = "unconfigured_catalog"
+NEVER = (NO_LOCATION, NO_PARCEL, UNCONFIGURED)
+
+# Espera antes de cada vuelta y tope de todas ellas, para todos los tenants juntos.
+WAITS_S = (30.0, 90.0)
+BUDGET_S = 300.0
+# Lo que puede tardar una parcela (el plazo de la petición): con menos no se empieza otra.
+PARCEL_S = 30.0
+
+
+def has_location(entity: Dict[str, Any]) -> bool:
+    """La parcela tiene una geometría de la que weather-api puede sacar un punto."""
+    loc = entity.get("location")
+    loc = loc.get("value", loc) if isinstance(loc, dict) else loc
+    if not isinstance(loc, dict):
+        return False
+    return loc.get("type") in ("Point", "Polygon", "MultiPolygon") and bool(loc.get("coordinates"))
+
+
+@dataclass
+class FrostLedger:
+    """Lo que una pasada sabe de la helada de cada parcela, sin nombres en el resumen."""
+
+    parcels: Counter = field(default_factory=Counter)  # por tenant
+    never: Dict[Tuple[str, str], str] = field(default_factory=dict)
+    missing: Dict[Tuple[str, str], str] = field(default_factory=dict)
+    risks: Dict[Tuple[str, str], Dict[str, Any]] = field(default_factory=dict)
+    with_data: int = 0
+    errors: int = 0
+    recovered: int = 0
+
+    def no_data(self, tenant_id: str, risk: Dict[str, Any], entity: Dict[str, Any], reason: str) -> None:
+        key = (tenant_id, entity["id"])
+        if reason == "weather_unavailable" and not has_location(entity):
+            reason = NO_LOCATION
+        if reason in NEVER:
+            self.never[key] = reason
+        else:
+            self.missing[key] = reason
+            self.risks[key] = risk
+
+    def dark_by_catalog(self) -> Set[str]:
+        """Tenants a oscuras porque el catálogo no está configurado: fallo nuestro, no de la parcela."""
+        lost = Counter(t for (t, _), why in self.never.items() if why in (UNCONFIGURED, NO_PARCEL))
+        return {t for (t, _), why in self.never.items() if why == UNCONFIGURED and lost[t] >= self.parcels[t]}
+
+    def failed(self) -> bool:
+        return bool(self.missing) or bool(self.dark_by_catalog())
+
+    def log_summary(self) -> None:
+        why = Counter([*self.missing.values(), *self.never.values()])
+        logger.log(
+            logging.ERROR if self.failed() else logging.INFO,
+            "frost_summary parcels=%d with_data=%d recovered=%d missing=%d never=%d errors=%d reasons=%s",
+            sum(self.parcels.values()), self.with_data, self.recovered, len(self.missing),
+            len(self.never), self.errors, dict(sorted(why.items())),
+        )
+
+
+def _retry_tenant(conn, settings, tenant_id: str, ledger: FrostLedger, left: Callable[[], float]) -> None:
+    keys = [k for k in ledger.missing if k[0] == tenant_id]
+    breaker = frost_alerts.FrostBreaker()
+    if any(ledger.missing[k] == frost_alerts.REASON_BREAKER_OPEN for k in keys):
+        # El servicio no respondía: a la primera caída se deja el tenant para la vuelta siguiente.
+        breaker.consecutive = frost_alerts.BREAKER_FAILURES - 1
+    with SyncOrionClient(tenant_id, base_url=settings.orion_ld_url, context_url=settings.context_url) as orion:
+        # Leído otra vez: entre medias la pasada cierra avisos y el usuario puede descartar otros.
+        existing = lifecycle.load_existing(orion)
+        for key in keys:
+            if left() < PARCEL_S:
+                return
+            try:
+                entity = orion.get_entity(key[1])
+                outcome = frost_alerts.process_frost_parcel(
+                    orion, conn, settings, tenant_id, ledger.risks[key], entity, existing, set(),
+                    datetime.now(timezone.utc), breaker,
+                )
+            except requests.HTTPError as e:
+                if e.response is not None and e.response.status_code == 404:
+                    del ledger.missing[key]  # parcela borrada durante la pasada
+                    ledger.parcels[tenant_id] -= 1
+                else:
+                    logger.error("frost retry tenant=%s parcel_id=%s: %s", tenant_id, key[1], e)
+                continue
+            except Exception as e:
+                logger.error("frost retry tenant=%s parcel_id=%s: %s", tenant_id, key[1], e)
+                continue
+            if outcome == frost_alerts.NO_DATA:
+                ledger.missing[key] = breaker.no_data.get(key[1], ledger.missing[key])
+            else:
+                del ledger.missing[key]
+                ledger.recovered += 1
+
+
+def retry_missing(
+    conn, settings, ledger: FrostLedger,
+    clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep,
+) -> None:
+    """Vuelve a evaluar las parcelas que se quedaron sin dato, con un solo reloj para todas."""
+    end = clock() + BUDGET_S
+    left = lambda: end - clock()  # noqa: E731
+    for wait in WAITS_S:
+        if not ledger.missing or left() < wait + PARCEL_S:
+            return
+        sleep(wait)
+        tenants: List[str] = list(dict.fromkeys(t for t, _ in ledger.missing))
+        for tenant_id in tenants:
+            if left() < PARCEL_S:
+                return
+            try:
+                _retry_tenant(conn, settings, tenant_id, ledger, left)
+            except Exception as e:
+                logger.error("frost retry tenant=%s: %s", tenant_id, e)

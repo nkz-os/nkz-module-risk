@@ -59,6 +59,7 @@ class FrostBreaker:
     def __init__(self) -> None:
         self.consecutive = 0
         self.skipped = 0
+        self.no_data: Dict[str, str] = {}  # parcela -> motivo
 
     @property
     def is_open(self) -> bool:
@@ -303,10 +304,12 @@ def process_frost_parcel(
     # La fecha UTC nunca va por delante de la local en Europa: si no hay fecha local, el
     # error está del lado de conservar el aviso unas horas más.
     utc_today = now.date()
+    breaker = breaker if breaker is not None else FrostBreaker()
 
     def no_data(reason: str, keep: tuple = None) -> str:
         logger.error("frost no_data tenant=%s parcel_id=%s reason=%s", tenant_id, entity_id, reason)
         touched.update(keep_alive_ids(spells, utc_today) if keep is None else keep)
+        breaker.no_data[entity_id] = reason
         return NO_DATA
 
     weather_parcel = weather_source.resolve_parcel_id(entity)
@@ -317,10 +320,10 @@ def process_frost_parcel(
     if cfg is None:
         return no_data("unconfigured_catalog")
 
-    breaker = breaker if breaker is not None else FrostBreaker()
     if breaker.is_open:
         # Sin registro por parcela: el total sale en una línea al acabar la pasada.
         breaker.skipped += 1
+        breaker.no_data[entity_id] = REASON_BREAKER_OPEN
         touched.update(keep_alive_ids(spells, utc_today))
         return NO_DATA
 
@@ -389,6 +392,7 @@ def process_frost_parcel(
 
     if ev.reason:
         logger.error("frost no_data tenant=%s parcel_id=%s reason=%s", tenant_id, entity_id, ev.reason)
+        breaker.no_data[entity_id] = ev.reason
         return NO_DATA
     for o in _OUTCOME_ORDER:
         if o in outcomes:
